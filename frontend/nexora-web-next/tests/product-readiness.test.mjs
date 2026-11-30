@@ -3484,7 +3484,7 @@ test("Deals removes local previews and renders persisted wishlist alert state", 
   const h = await dealsWishlistHarness();
   try {
     assert.doesNotMatch(h.source, /Preview alert|Marked on page|page-only|setAlerts|\[alerts,|function toggleAlert\(/i);
-    assert.match(h.source, /alertIsSet=\{findMatchingWishlistItem\(deal, savedWishlistItems\)\?\.alertActive \?\? false\}/);
+    assert.match(h.source, /const saved = findMatchingWishlistItem\(deal, savedWishlistItems\);\s*return \{\s*deal,\s*alertIsSet: saved\?\.alertActive \?\? false/);
     assert.match(h.source, /onToggleAlert=\{toggleDealAlert\}/);
     assert.match(h.source, /disabled=\{isSaving\}\s+aria-busy=\{isSaving\}\s+aria-pressed=\{alertIsSet\}/);
     assert.match(h.source, /href="\/login\?returnTo=%2Fdeals"/);
@@ -3771,7 +3771,7 @@ test("giveaway reminders retain their preview-only behavior", async () => {
 async function dealCardControls() {
   const source = await readFile(new URL("../src/components/DealsExplorer.tsx", import.meta.url), "utf8");
   const ast = ts.createSourceFile("deals.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const names = ["safeCheapSharkDealUrl", "statusClass", "dealStateKey", "STATUS_TONE_CLASS", "SAVE_TONE_CLASS", "DealCard"];
+  const names = ["safeCheapSharkDealUrl", "formatRefreshTimestamp", "dealStateKey", "SAVE_TONE_CLASS", "renderWishlistButtons", "renderWishlistFeedback", "DealCard", "DealDetailModal"];
   const program = names.map(name => {
     const node = ast.statements.find(statement =>
       (ts.isFunctionDeclaration(statement) && statement.name?.text === name) ||
@@ -3783,73 +3783,73 @@ async function dealCardControls() {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   const mocks = {
-    React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
+    React: { Fragment: "Fragment", createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
     styles: new Proxy({}, { get: (_, key) => key }), hasAvailableDealRating,
-    Link: "Link", RequestIdSupportText: "RequestIdSupportText",
+    Link: "Link", RequestIdSupportText: "RequestIdSupportText", DealArtwork: "DealArtwork",
+    useRef: initial => ({ current: initial }), useLayoutEffect() {},
   };
-  const { DealCard, safeCheapSharkDealUrl } = new Function(...Object.keys(mocks), `${output}\nreturn { DealCard, safeCheapSharkDealUrl };`)(...Object.values(mocks));
-  const viewControl = (deal, onFindOffers = () => {}) => {
-    const tree = DealCard({ deal, onFindOffers, alertIsSet: false, isSaved: false, isSaving: false });
-    const find = node => {
-      if (!node || typeof node !== "object") return;
-      if (["a", "button"].includes(node.type) && node.props.children.some(child => child === "View Deal" || child === "Find Current Offers")) return node;
-      for (const child of node.props?.children ?? []) {
-        const result = find(child);
-        if (result) return result;
-      }
-    };
-    const control = find(tree);
-    assert.ok(control, "card renders an offer action");
-    return control;
-  };
-  return { source, safeCheapSharkDealUrl, viewControl, renderCard: DealCard };
-}
-
-test("editorial Deals cards keep truthful media, rating, naming and account feedback", async () => {
-  const { source, renderCard } = await dealCardControls();
+  const { DealCard, DealDetailModal, safeCheapSharkDealUrl } = new Function(...Object.keys(mocks),
+    `${output}\nreturn { DealCard, DealDetailModal, safeCheapSharkDealUrl };`)(...Object.values(mocks));
   const nodes = tree => Array.isArray(tree)
     ? tree.flatMap(nodes)
     : tree && typeof tree === "object" ? [tree, ...nodes(tree.props?.children ?? [])] : [];
   const text = tree => Array.isArray(tree)
     ? tree.map(text).join("")
     : tree && typeof tree === "object" ? text(tree.props?.children ?? []) : typeof tree === "string" || typeof tree === "number" ? String(tree) : "";
+  const viewControl = (deal, onFindOffers = () => {}, isLive = true) => {
+    const tree = DealDetailModal({ deal, isLive, onFindOffers, alertIsSet: false, isSaved: false, isSaving: false });
+    const control = nodes(tree).find(node => node.type === "a" && text(node).includes("Open Offer")
+      || node.type === "button" && text(node) === "Find Current Offers");
+    assert.ok(control, "detail renders an offer action");
+    return control;
+  };
+  return { source, safeCheapSharkDealUrl, viewControl, renderCard: DealCard, renderDialog: DealDetailModal, nodes, text };
+}
+
+test("portrait Deals cards keep truthful media, rating, naming and account feedback", async () => {
+  const { source, renderCard, renderDialog, nodes, text } = await dealCardControls();
   const deal = { ...alertDeal, title: "A very long 遊戲 title — complete edition", category: "External Deal", priceOld: "$39.99", rating: 0, stars: "", status: "Observed offer" };
-  const saveCalls = [], alertCalls = [];
-  const props = { deal, alertIsSet: false, isSaved: false, isSaving: false, onSave: value => saveCalls.push(value), onToggleAlert: value => alertCalls.push(value), onFindOffers: () => {} };
+  const saveCalls = [], detailCalls = [], alertCalls = [];
+  const props = { deal, isLive: true, alertIsSet: false, isSaved: false, isSaving: false,
+    onSave: value => saveCalls.push(value), onToggleAlert: value => alertCalls.push(value),
+    onViewDetails: (...args) => detailCalls.push(args) };
   const tree = renderCard(props), all = nodes(tree);
-  const caption = all.filter(node => node.props.className === "artworkCaption");
-  assert.equal(caption.length, 1);
-  assert.equal(text(caption), "Artwork unavailable");
-  assert.equal(all.find(node => node.props.className === "cardMediaArt").props["aria-hidden"], "true");
-  assert.ok(!all.some(node => ["img", "Image", "picture", "video", "canvas"].includes(node.type)));
+  assert.equal(all.find(node => node.type === "DealArtwork").props.thumbUrl, deal.thumbUrl);
   assert.doesNotMatch(source, /next\/image|<img\b|<Image\b|coverUrl|artworkUrl/);
   const css = await readFile(new URL("../src/components/DealsProduct.module.css", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /url\s*\(/i, "neutral media loads no artwork assets");
+  assert.doesNotMatch(css, /url\s*\(/i, "presentation loads no invented artwork");
+  assert.match(css, /\.cardMediaImg\[data-layout="framed"\]\s*\{[^}]*object-fit:\s*contain/);
   const title = all.find(node => node.type === "h2");
   assert.equal(text(title), deal.title);
   assert.equal(tree.props["aria-labelledby"], title.props.id);
-  assert.equal(text(all.find(node => node.props.className === "category")), "External Deal");
-  assert.equal(text(all.find(node => node.props.className === "rating")), "Rating unavailable");
-  assert.equal(text(tree).match(/Rating unavailable/g).length, 1);
+  assert.equal(text(all.find(node => node.props.className === "sr-only")), "Rating unavailable");
+  assert.equal(all.some(node => node.props.className === "ratingMissing"), false);
   assert.ok(!all.some(node => node.props.role === "img"), "no invented rating");
   assert.equal(text(all.find(node => node.type === "del")), deal.priceOld);
   assert.equal(text(all.find(node => node.type === "strong")), deal.priceNew);
-  assert.ok(all.some(node => text(node) === deal.status));
   const buttons = all.filter(node => node.type === "button");
-  for (const button of buttons) assert.ok(button.props["aria-label"].includes(text(button.props.children.filter(child => typeof child === "string"))), "accessible name includes visible action text");
-  buttons[0].props.onClick(); buttons[1].props.onClick();
-  assert.deepEqual(saveCalls, [deal]); assert.deepEqual(alertCalls, [deal]);
+  assert.equal(buttons.length, 2);
+  assert.match(buttons[0].props["aria-label"], /Save to Wishlist/);
+  assert.match(buttons[1].props["aria-label"], /View Deal: details/);
+  assert.equal(buttons[1].props["aria-haspopup"], "dialog");
+  const trigger = {};
+  buttons[0].props.onClick(); buttons[1].props.onClick({ currentTarget: trigger });
+  assert.deepEqual(saveCalls, [deal]); assert.deepEqual(detailCalls, [[deal, trigger]]);
   for (const state of [{ isSaving: true }, { isSaved: true, alertIsSet: true }]) {
-    const controls = nodes(renderCard({ ...props, ...state })).filter(node => node.type === "button");
+    const card = renderCard({ ...props, ...state });
+    const controls = nodes(card).filter(node => node.type === "button");
     assert.equal(controls[0].props.disabled, true);
     assert.equal(controls[0].props["aria-busy"], Boolean(state.isSaving));
-    assert.equal(controls[1].props.disabled, Boolean(state.isSaving));
-    assert.equal(controls[1].props["aria-busy"], Boolean(state.isSaving));
-    assert.equal(controls[1].props["aria-pressed"], Boolean(state.alertIsSet));
-    for (const control of controls) assert.ok(control.props["aria-label"].includes(text(control.props.children.filter(child => typeof child === "string"))));
+    if (state.alertIsSet) assert.match(text(card), /Alert enabled/);
+    const alert = nodes(renderDialog({ ...props, ...state })).find(node => node.props["aria-pressed"] !== undefined);
+    assert.equal(alert.props.disabled, Boolean(state.isSaving));
+    assert.equal(alert.props["aria-busy"], Boolean(state.isSaving));
+    assert.equal(alert.props["aria-pressed"], Boolean(state.alertIsSet));
+    if (state.alertIsSet) alert.props.onClick();
   }
-  const rated = nodes(renderCard({ ...props, deal: { ...deal, rating: 4.6, stars: "★★★★★", priceNew: "FREE" } }));
-  assert.equal(rated.find(node => node.props.role === "img").props["aria-label"], "4.6 out of 5 stars");
+  assert.deepEqual(alertCalls, [deal]);
+  const rated = nodes(renderCard({ ...props, deal: { ...deal, rating: 4.6, stars: "★★★★★", priceNew: "FREE", priceValue: 0 } }));
+  assert.equal(rated.find(node => node.props.role === "img").props["aria-label"], "Steam rating via CheapShark: 4.6 out of 5 stars");
   assert.equal(text(rated.find(node => node.props.className === "priceFree")), "FREE");
   for (const tone of ["auth", "error", "success"]) {
     const feedback = nodes(renderCard({ ...props, saveMessage: { tone, text: "Server response retained", requestId: "safe-test-request" } }));
@@ -3859,6 +3859,17 @@ test("editorial Deals cards keep truthful media, rating, naming and account feed
     if (tone === "auth") assert.deepEqual(feedback.filter(node => node.type === "Link").map(node => node.props.href), ["/login?returnTo=%2Fdeals", "/register?returnTo=%2Fdeals"]);
     if (tone !== "success") assert.equal(feedback.find(node => node.type === "RequestIdSupportText").props.requestId, "safe-test-request");
   }
+});
+
+test("FU01 curated cards and details label prices as illustrative without adopting live badges", async () => {
+  const { renderCard, renderDialog, text, nodes } = await dealCardControls();
+  const props = { deal: { ...alertDeal, rating: 5, stars: "★★★★★", status: "Current offer" }, isLive: false };
+  const card = renderCard(props), dialog = renderDialog(props);
+  assert.match(text(card), /Illustrative price/);
+  assert.match(text(dialog), /Illustrative price/);
+  assert.match(text(dialog), /Illustrative discount/);
+  assert.doesNotMatch(text(card) + text(dialog), /Current offer|Current Price/);
+  assert.ok(!nodes(card).some(node => node.props.role === "img"));
 });
 
 test("Deals provider URL validation continues to reject unsafe or unverified destinations", async () => {
@@ -3881,7 +3892,7 @@ test("Deals provider URL validation continues to reject unsafe or unverified des
   ]) assert.equal(safeCheapSharkDealUrl(value), null, `reject ${String(value)}`);
 });
 
-test("Deals View Deal preserves verified anchors and makes missing or unsafe URLs actionable searches", async () => {
+test("Deals dialog preserves verified anchors and makes missing or unsafe URLs actionable searches", async () => {
   const { viewControl, source } = await dealCardControls();
   const verified = "https://www.cheapshark.com/redirect?dealID=verified-id";
   const anchor = viewControl({ ...alertDeal, dealUrl: verified });
@@ -3889,9 +3900,7 @@ test("Deals View Deal preserves verified anchors and makes missing or unsafe URL
   assert.equal(anchor.props.href, verified);
   assert.equal(anchor.props.target, "_blank");
   assert.equal(anchor.props.rel, "noopener noreferrer sponsored");
-  assert.ok(anchor.props.children.includes("View Deal"));
-  assert.ok(anchor.props["aria-label"].includes("View Deal"));
-  assert.match(anchor.props["aria-label"], /in a new tab/);
+  assert.match(anchor.props.children.join(""), /Open Offer on/);
   assert.equal(anchor.props.onClick, undefined, "verified links retain native navigation");
 
   for (const dealUrl of [undefined, null, "", "https://store.steampowered.com/app/123", "javascript:alert(1)"]) {
@@ -3901,14 +3910,12 @@ test("Deals View Deal preserves verified anchors and makes missing or unsafe URL
     assert.equal(button.props.type, "button");
     assert.ok(!button.props.disabled, "fallback Find Current Offers is actionable");
     assert.ok(button.props.children.includes("Find Current Offers"));
-    assert.equal(button.props["aria-label"], `Find Current Offers for ${alertDeal.title}`);
-    assert.match(button.props.title, /Search External Offers/);
     assert.equal(button.props.href, undefined, "no guessed store URL");
     button.props.onClick();
     assert.deepEqual(selectedTitles, [alertDeal.title]);
   }
   assert.doesNotMatch(source, /Store redirects are planned|unavailable for this curated preview/);
-  assert.match(source, /onFindOffers=\{findCurrentOffers\}/);
+  assert.match(source, /onFindOffers=\{\(title\) => \{\s*setSelection\(null\);\s*setPreferredSearchScope\("live"\);\s*findCurrentOffers\(title\);/);
   assert.match(source, /ref=\{sourcePanelRef\}\s+tabIndex=\{-1\}/);
 });
 
@@ -3950,13 +3957,13 @@ test("wishlist and curated View Deal share the existing external title search", 
   };
   // Execute the production query effect and request handlers with controlled
   // hooks and promises, without introducing a browser/test-renderer dependency.
-  const names = ["loadExternalDeals", "searchExternalTitle", "findCurrentOffers", "selectMode", "submitExternalSearch", "clearExternalSearch"];
+  const names = ["loadExternalDeals", "loadLiveCatalog", "searchExternalTitle", "findCurrentOffers", "selectMode", "submitExternalSearch", "clearExternalSearch"];
   const program = [declaration("DealSearchQuery", dealsAst.statements), ...names.map(name => declaration(name))].join("\n");
   const { outputText } = ts.transpileModule(program, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   });
   const state = { mode: "curated", externalTitle: "", externalStatus: "idle" };
-  const setters = Object.fromEntries(["mode", "externalTitle", "externalStatus", "activeExternalTitle", "activeFilter", "searchQuery", "externalDeals"].map(key => [
+  const setters = Object.fromEntries(["mode", "externalTitle", "externalStatus", "activeExternalTitle", "activeFilter", "searchQuery", "externalDeals", "liveCatalog", "pageNumber", "sortBy", "selectedStoreId"].map(key => [
     `set${key[0].toUpperCase()}${key.slice(1)}`,
     value => { state[key] = typeof value === "function" ? value(state[key]) : value; },
   ]));
@@ -3977,12 +3984,15 @@ test("wishlist and curated View Deal share the existing external title search", 
     useSearchParams: () => params,
     useEffect: (callback, deps) => { effect = callback; dependencies = deps; },
     getExternalDeals: options => new Promise(resolve => requests.push({ options, resolve })),
+    getLiveDeals: options => new Promise(resolve => requests.push({ options, resolve })),
+    LIVE_PAGE_SIZE: 12,
+    sortBy: "Price", selectedStoreId: "1",
     // These represent the values read by the existing manual handlers.
     externalTitle: " Manual Title ", mode: "curated", externalStatus: "idle",
   };
   const handlers = new Function(...Object.keys(mocks), `${outputText}\nreturn { DealSearchQuery, ${names.join(", ")} };`)(...Object.values(mocks));
   assert.match(dealsSource, /<Suspense fallback=\{null\}>\s*<DealSearchQuery onSearch=\{searchExternalTitle\}/);
-  assert.equal((dealsSource.match(/\bgetExternalDeals\(\{/g) ?? []).length, 1, "query and manual searches share one provider path");
+  assert.equal((dealsSource.match(/\bgetExternalDeals\(\{/g) ?? []).length, 1, "deep links and safe offer search share one compatibility path");
   const setup = search => {
     params = new URLSearchParams(search);
     handlers.DealSearchQuery({ onSearch: handlers.searchExternalTitle });
@@ -4034,10 +4044,10 @@ test("wishlist and curated View Deal share the existing external title search", 
   let prevented = false;
   handlers.submitExternalSearch({ preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
-  assert.equal(requests[4].options.title, "Manual Title");
+  assert.deepEqual(requests[4].options, { pageSize: 12, pageNumber: 0, title: "Manual Title", sortBy: "Price", desc: false, storeId: "1" });
   handlers.clearExternalSearch();
   assert.equal(state.externalTitle, "");
-  assert.deepEqual(requests[5].options, { pageSize: 12, title: undefined });
+  assert.deepEqual(requests[5].options, { pageSize: 12, pageNumber: 0, title: undefined, sortBy: "Price", desc: false, storeId: "1" });
   mounted.current = false;
   requests[4].resolve({ source: "external-api", deals: [{ id: 5 }] });
   requests[5].resolve({ source: "external-api", deals: [{ id: 6 }] });
@@ -4081,7 +4091,7 @@ test("wishlist and curated View Deal share the existing external title search", 
   assert.equal(frames.size, 1, "Strict Mode cancels the first focus frame");
   [...frames.values()][0]();
   assert.deepEqual(focusCalls, [
-    ["scroll", { behavior: "smooth", block: "center" }],
+    ["scroll", { block: "center" }],
     ["focus", { preventScroll: true }],
   ]);
   stopFocus();
@@ -4094,7 +4104,7 @@ test("wishlist and curated View Deal share the existing external title search", 
   const selectedTitle = "A & B + C/#?=100% 🎮";
   const fallbackButton = renderViewControl({ ...alertDeal, title: selectedTitle }, handlers.findCurrentOffers);
   fallbackButton.props.onClick();
-  assert.equal(requests.length, 7, "card click starts one request through the shared search path");
+  assert.equal(requests.length, 7, "detail action starts one request through the shared search path");
   assert.deepEqual(requests[6].options, { pageSize: 12, title: selectedTitle });
   assert.equal(state.mode, "external");
   assert.equal(state.externalTitle, selectedTitle);
@@ -4110,8 +4120,8 @@ test("wishlist and curated View Deal share the existing external title search", 
   requests[6].resolve({ source: "external-api", deals: [{ id: 7 }] });
   await Promise.resolve();
   assert.equal(state.externalStatus, "loading");
-  assert.deepEqual(state.externalDeals, [], "stale card search cannot replace a newer manual search");
-  requests[7].resolve({ source: "external-api", deals: [{ id: 8 }] });
+  assert.deepEqual(state.externalDeals, [], "stale detail search cannot replace a newer manual search");
+  requests[7].resolve({ source: "cheapshark", deals: [{ id: 8 }] });
   await Promise.resolve();
   assert.equal(state.externalStatus, "ready");
   assert.deepEqual(state.externalDeals, [{ id: 8 }]);
@@ -6070,6 +6080,7 @@ test("F3-R04 optional preference validity rejects before initial dispatch while 
 // Run the Deals component's production hooks, effects and handlers against the
 // same real auth and HTTP modules used for the Sentinel lifecycle tests.
 async function dealsLifecycleHarness(h) {
+  const { dealFilters } = await import(await moduleUrl("../src/data/deals.ts"));
   const source = await readFile(new URL("../src/components/DealsExplorer.tsx", import.meta.url), "utf8");
   const ast = ts.createSourceFile("deals.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find(node => node.name?.text === "DealsExplorer");
@@ -6077,7 +6088,7 @@ async function dealsLifecycleHarness(h) {
     "dealStateKey", "wishlistOperationKey", "wishlistPayloadFor"]);
   const program = [
     ...ast.statements.filter(node => helpers.has(node.name?.text)).map(node => node.getText(ast)),
-    `function DealsExplorer({ deals }) {
+    `function DealsExplorer({ deals, source = "fallback" }) {
       ${component.body.statements.slice(0, -1).map(node => node.getText(ast)).join("\n")
         .replace("void syncSavedWishlist();", "loads.push(syncSavedWishlist());")}
       return { saveDeal, toggleDealAlert, refresh: () => setWishlistSyncRevision(value => value + 1),
@@ -6095,7 +6106,7 @@ async function dealsLifecycleHarness(h) {
     return cells[index]?.value;
   };
   const mocks = {
-    ...h.auth, ...h.wishlist, normalizeAuthError: h.authApi.normalizeAuthError, loads,
+    ...h.auth, ...h.wishlist, normalizeAuthError: h.authApi.normalizeAuthError, loads, dealFilters,
     window: Object.assign(window, { location: { hash: "" } }),
     useRef(value) { return cells[cursor++] ??= { current: value }; },
     useState(initial) {
@@ -6852,4 +6863,88 @@ test("P03 scene activity tracks intersection and tab visibility and rejects call
     globalThis.document = previousDocument;
     globalThis.IntersectionObserver = previousObserver;
   }
+});
+
+test("P04 discovery artwork keeps its wrapper and remounts only for a different validated source", async () => {
+  const source = await readFile(new URL("../src/components/DiscoveryArtwork.tsx", import.meta.url), "utf8");
+  const tsx = ts.transpileModule(source.replace(/^import .*;$/m, "").replace("export default ", ""), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  let failed = false;
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  const { DiscoveryArtwork, ArtworkImage } = new Function("React", "useState",
+    `${tsx}\nreturn { DiscoveryArtwork, ArtworkImage };`)(React, () => [failed, value => { failed = value; }]);
+  const props = { alt: "Fixture cover", className: "frame", imageClassName: "cover", fallback: "Artwork unavailable" };
+  const missing = DiscoveryArtwork({ ...props, src: null });
+  assert.equal(missing.type, "div");
+  assert.equal(missing.props.className, "frame");
+  assert.deepEqual(missing.children, [props.fallback]);
+  const first = DiscoveryArtwork({ ...props, src: "https://art.example/a" });
+  const next = DiscoveryArtwork({ ...props, src: "https://art.example/b" });
+  assert.equal(first.props.className, next.props.className);
+  assert.notEqual(first.children[0].props.key, next.children[0].props.key);
+  const image = ArtworkImage(first.children[0].props);
+  assert.equal(image.props.loading, "lazy");
+  assert.equal(image.props.alt, props.alt);
+  image.props.onError();
+  assert.equal(ArtworkImage(first.children[0].props), props.fallback);
+  failed = false;
+  assert.equal(ArtworkImage(next.children[0].props).props.src, "https://art.example/b");
+});
+
+test("FU01 artwork frames only the validated URL and catches prehydration and posthydration failures", async () => {
+  const source = await readFile(new URL("../src/components/DealArtwork.tsx", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source.replace(/^import .*;$/gm, "").replace(/export (?:default )?/g, ""), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const React = { Fragment: "Fragment", createElement: (type, props, ...children) => ({ type, props, children }) };
+  const styles = new Proxy({}, { get: (_, key) => key });
+  let layout = "pending";
+  const { DealArtwork, PortraitImage } = new Function("React", "DiscoveryArtwork", "styles", "useState",
+    `${compiled}\nreturn { DealArtwork, PortraitImage };`)(React, "DiscoveryArtwork", styles, () => [layout, value => { layout = value; }]);
+  const valid = DealArtwork({ title: "Example", thumbUrl: "https://example.org/cover.jpg" });
+  const picture = valid.children[0];
+  assert.equal(picture.type, PortraitImage);
+  assert.equal(picture.props.src, "https://example.org/cover.jpg");
+  assert.equal(picture.props.key, picture.props.src);
+  assert.equal(valid.props.className, "cardMedia");
+  const foreground = () => PortraitImage(picture.props);
+  const image = foreground();
+  assert.equal(image.props.loading, "lazy");
+  assert.equal(image.props.alt, "Example cover artwork");
+  image.props.ref({ complete: false, naturalWidth: 0, naturalHeight: 0 });
+  assert.equal(layout, "pending");
+  image.props.ref({ complete: true, naturalWidth: 0, naturalHeight: 0 });
+  assert.equal(PortraitImage(picture.props), picture.props.fallback);
+  layout = "pending";
+  image.props.onLoad({ currentTarget: { naturalWidth: 300, naturalHeight: 450 } });
+  assert.equal(foreground().props["data-layout"], "portrait");
+  image.props.onLoad({ currentTarget: { naturalWidth: 231, naturalHeight: 87 } });
+  assert.equal(foreground().props["data-layout"], "framed");
+  assert.equal(foreground().type, "img");
+  assert.equal(foreground().children.length, 0);
+  assert.equal(foreground().props.src, image.props.src);
+  assert.equal(foreground().props.referrerPolicy, "no-referrer");
+  image.props.onError();
+  assert.equal(PortraitImage(picture.props), picture.props.fallback);
+  for (const thumbUrl of [undefined, "http://example.org/cover.jpg", "https://x:secret@example.org/a", "https://localhost/a"]) {
+    const fallback = DealArtwork({ title: "Example", thumbUrl });
+    assert.equal(fallback.props.className, valid.props.className);
+    assert.equal(fallback.children[0].children[1].children[0], "Artwork unavailable");
+  }
+  const modal = DealArtwork({ title: "Example", thumbUrl: picture.props.src, variant: "modal" });
+  assert.equal(modal.type, "DiscoveryArtwork");
+  assert.equal(modal.props.eager, true);
+});
+
+test("FU02 discovery offers one search field with separate live submit and loaded filtering", async () => {
+  const source = await readFile(new URL("../src/components/DealsExplorer.tsx", import.meta.url), "utf8");
+  assert.equal((source.match(/type="search"/g) ?? []).length, 1);
+  assert.match(source, /id="deal-search"/);
+  assert.match(source, /if \(showingProviderSearch && !isExternalLoading\) submitExternalSearch\(event\)/);
+  assert.match(source, /showingProviderSearch \? setExternalTitle\(event.target.value\) : setSearchQuery\(event.target.value\)/);
+  assert.match(source, /<details className=\{styles.filters\}/);
+  assert.match(source, /if \(event.key !== "Escape" \|\| !event.currentTarget.open\) return/);
+  const css = await readFile(new URL("../src/components/DealsProduct.module.css", import.meta.url), "utf8");
+  assert.match(css, /\.cardMediaImg\[data-layout="portrait"\] \{ object-fit: cover/);
 });

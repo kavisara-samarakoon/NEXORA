@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import DiscoveryArtwork from "@/components/DiscoveryArtwork";
 import styles from "@/components/DealsProduct.module.css";
 
 export function safeDealArtworkUrl(value: string | null | undefined): string | null {
@@ -20,6 +21,40 @@ export function safeDealArtworkUrl(value: string | null | undefined): string | n
   }
 }
 
+function PortraitImage({ src, title, fallback }: { src: string; title: string; fallback: ReactNode }) {
+  const [layout, setLayout] = useState<"pending" | "portrait" | "framed" | "failed">("pending");
+
+  function readArtwork(image: HTMLImageElement) {
+    const { naturalWidth, naturalHeight } = image;
+    if (naturalWidth === 0 || naturalHeight === 0) {
+      setLayout("failed");
+    } else {
+      setLayout(naturalWidth / naturalHeight <= 0.85 ? "portrait" : "framed");
+    }
+  }
+
+  if (layout === "failed") return fallback;
+
+  // A response may have finished before React attaches its handlers.
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      ref={(image) => {
+        if (image?.complete) readArtwork(image);
+      }}
+      src={src}
+      alt={`${title} cover artwork`}
+      className={styles.cardMediaImg}
+      data-layout={layout}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onLoad={(event) => readArtwork(event.currentTarget)}
+      onError={() => setLayout("failed")}
+    />
+  );
+}
+
 export default function DealArtwork({
   title,
   thumbUrl,
@@ -29,44 +64,30 @@ export default function DealArtwork({
   thumbUrl?: string | null;
   variant?: "card" | "modal";
 }) {
-  const safeThumb = safeDealArtworkUrl(thumbUrl);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const showImage = Boolean(safeThumb) && failedUrl !== safeThumb;
+  const src = safeDealArtworkUrl(thumbUrl);
+  const fallback = (
+    <>
+      <div className={styles.cardMediaArt} aria-hidden="true" />
+      <span className={styles.artworkCaption}>Artwork unavailable</span>
+    </>
+  );
 
   if (variant === "modal") {
-    if (!showImage || !safeThumb) return null;
     return (
-      <div className={styles.modalMedia}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={safeThumb}
-          alt={`${title} cover artwork`}
-          className={styles.modalMediaImg}
-          referrerPolicy="no-referrer"
-          onError={() => setFailedUrl(safeThumb)}
-        />
-      </div>
+      <DiscoveryArtwork
+        src={src}
+        alt={`${title} cover artwork`}
+        className={styles.modalMedia}
+        imageClassName={styles.modalMediaImg}
+        eager
+        fallback={fallback}
+      />
     );
   }
 
   return (
     <div className={styles.cardMedia}>
-      {showImage && safeThumb ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={safeThumb}
-          alt={`${title} cover artwork`}
-          className={styles.cardMediaImg}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailedUrl(safeThumb)}
-        />
-      ) : (
-        <>
-          <div className={styles.cardMediaArt} aria-hidden="true" />
-          <span className={styles.artworkCaption}>Artwork unavailable</span>
-        </>
-      )}
+      {src ? <PortraitImage key={src} src={src} title={title} fallback={fallback} /> : fallback}
     </div>
   );
 }

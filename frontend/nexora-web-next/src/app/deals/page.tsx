@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import CinematicTopNav from "@/components/CinematicTopNav";
 import DealsExplorer from "@/components/DealsExplorer";
-import ProductFeedNotice from "@/components/ProductFeedNotice";
 import { getDeals, getLiveDeals } from "@/lib/api";
 import { createPageMetadata } from "@/lib/metadata";
 import styles from "@/components/DealsProduct.module.css";
@@ -21,17 +20,9 @@ export default async function DealsPage() {
 
   return (
     <div className={styles.scene}>
-      <div className={styles.atmosphere} aria-hidden="true" />
-      <div className={styles.vignette} aria-hidden="true" />
-
       <CinematicTopNav className={styles.productHeader} />
 
       <main className={`${styles.stage} nx-page-reveal`} id="main-content" tabIndex={-1}>
-        {liveCatalog.source !== "cheapshark" && (
-          <div className={styles.noticeArea}>
-            <ProductFeedNotice label="Deals" source={source} />
-          </div>
-        )}
         <DealsExplorer deals={deals} source={source} initialLiveCatalog={liveCatalog} />
       </main>
     </div>
