@@ -2423,7 +2423,7 @@ async function wishlistExplorerHarness(initialItems = [alertItem], { anonymous =
   const ast = ts.createSourceFile("wishlist.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const component = ast.statements.find(node => node.name?.text === "WishlistExplorer");
   const end = component.body.statements.findIndex(node => ts.isVariableStatement(node) &&
-    node.declarationList.declarations.some(item => item.name.getText(ast) === "priceDropCount"));
+    node.declarationList.declarations.some(item => item.name.getText(ast) === "isPersonal"));
   assert.ok(end > 0);
   const program = [
     ...ast.statements.filter(node => ["alertsFor", "protectedWishlistError", "requestCurrentWishlistSnapshot"].includes(node.name?.text)),
@@ -3919,7 +3919,7 @@ test("Deals dialog preserves verified anchors and makes missing or unsafe URLs a
   assert.match(source, /ref=\{sourcePanelRef\}\s+tabIndex=\{-1\}/);
 });
 
-test("wishlist and curated View Deal share the existing external title search", async () => {
+test("Wishlist Find current deals and curated View Deal share the existing external title search", async () => {
   const [wishlistSource, dealsSource] = await Promise.all([
     readFile(new URL("../src/components/WishlistExplorer.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/components/DealsExplorer.tsx", import.meta.url), "utf8"),
@@ -3932,8 +3932,8 @@ test("wishlist and curated View Deal share the existing external title search", 
     return ts.forEachChild(node, child => find(child, predicate));
   };
   const viewControl = find(wishlistAst, node => ts.isJsxElement(node) &&
-    node.children.some(child => ts.isJsxText(child) && child.text.trim() === "View Deal"));
-  assert.ok(viewControl, "wishlist must expose a View Deal control");
+    node.children.some(child => ts.isJsxText(child) && child.text.trim() === "Find current deals"));
+  assert.ok(viewControl, "wishlist must expose a Find current deals control");
   assert.equal(viewControl.openingElement.tagName.getText(wishlistAst), "Link");
   const attributes = viewControl.openingElement.attributes.properties;
   assert.ok(!attributes.some(attribute => attribute.name?.getText(wishlistAst) === "disabled"));
@@ -6947,4 +6947,420 @@ test("FU02 discovery offers one search field with separate live submit and loade
   assert.match(source, /if \(event.key !== "Escape" \|\| !event.currentTarget.open\) return/);
   const css = await readFile(new URL("../src/components/DealsProduct.module.css", import.meta.url), "utf8");
   assert.match(css, /\.cardMediaImg\[data-layout="portrait"\] \{ object-fit: cover/);
+});
+
+async function wishlistPresentationHelpers() {
+  const source = await readFile(new URL("../src/components/WishlistExplorer.tsx", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("wishlist.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const names = ["alertEvaluationFor", "compactAlertLabel", "comparablePriceHistory", "HistorySparkline",
+    "historyExplanation", "isVerifiedObservationSource", "knownWishlistCurrency", "observationTime",
+    "savedTargetReached", "wishlistWorkspaceStats"];
+  const code = ast.statements.filter(node => names.includes(node.name?.text)).map(node => node.getText(ast)).join("\n");
+  const { outputText } = ts.transpileModule(code, {
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 },
+  });
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  return new Function("React", "styles", outputText + "\nreturn {" + names.join(",") + "};")(React, {});
+}
+
+test("Wishlist summary and alert status preserve account context and verified target provenance", async () => {
+  const { wishlistWorkspaceStats, compactAlertLabel } = await wishlistPresentationHelpers();
+  const reached = { targetReached: true, state: "target-reached", message: "At target price" };
+  const manual = { ...alertItem, alertActive: true, status: "price-drop", alertEvaluation: reached, priceSource: "wishlist-create" };
+  const verified = { ...manual, priceSource: "cheapshark-refresh" };
+  const paused = { ...verified, alertActive: false };
+  const stats = (items, personal) => Object.fromEntries(wishlistWorkspaceStats(items, personal).map(({ label, value }) => [label, value]));
+  assert.deepEqual(stats([manual, verified], false), { "Preview games": 2, "Sample price drops": 2 });
+  assert.deepEqual(stats([manual, verified, paused], true),
+    { "Saved games": 3, "Active alerts": 2, "Recorded price drops": 2, "Targets reached": 1 });
+  assert.equal(compactAlertLabel(manual), "Awaiting verified price");
+  assert.equal(compactAlertLabel(verified), "Target reached");
+  assert.equal(compactAlertLabel(paused), "Alert paused");
+});
+
+test("Wishlist sparkline draws only chronological verified snapshots in one known currency", async () => {
+  const { comparablePriceHistory, HistorySparkline, historyExplanation } = await wishlistPresentationHelpers();
+  const point = (id, observedAt, priceAmount, currency = "USD", source = "cheapshark-refresh") => ({
+    id, observedAt, priceAmount, currency, source, priceLabel: String(priceAmount),
+  });
+  const first = point(1, "2026-11-19T00:00:00Z", 25);
+  const last = point(2, "2026-11-22T00:00:00Z", 12);
+  const manual = point(3, "2026-11-21T00:00:00Z", 3, "USD", "wishlist-create");
+  const unusual = [
+    point(4, "2026-02-30T00:00:00Z", 5),
+    point(5, "2026-11-21T00:00:00Z", NaN),
+    point(6, "2026-11-21T00:00:00Z", 8, null),
+    point(7, "2026-11-21T00:00:00Z", 8, "XYZ"),
+  ];
+  const series = comparablePriceHistory([last, manual, ...unusual, first]);
+  assert.deepEqual(series.points.map(({ point }) => point.id), [1, 2]);
+  assert.equal(series.excludedVerifiedCount, 4);
+  assert.equal(series.low.point.priceLabel, "12");
+  const chart = HistorySparkline({ history: series });
+  assert.equal(chart.props["aria-label"], "2 verified USD price observations");
+  assert.equal(chart.children[0].props.points, "2,4 118,28");
+  const mixed = comparablePriceHistory([first, { ...last, currency: "EUR" }]);
+  assert.match(historyExplanation(mixed), /Mixed currencies/);
+  for (const disallowed of [mixed, comparablePriceHistory([first]), comparablePriceHistory([manual]),
+    comparablePriceHistory([first, { ...last, observedAt: first.observedAt }])]) {
+    assert.equal(HistorySparkline({ history: disallowed }), null);
+  }
+});
+
+async function wishlistRenderHarness(initialItems = [alertItem]) {
+  const h = await sentinelChatHarness();
+  const wishlistData = await import(await moduleUrl("../src/data/wishlist.ts"));
+  const explorerSrc = await readFile(new URL("../src/components/WishlistExplorer.tsx", import.meta.url), "utf8");
+  const addFormSrc = await readFile(new URL("../src/components/AddWishlistItemForm.tsx", import.meta.url), "utf8");
+  const stripImports = (src) => {
+    const ast = ts.createSourceFile("comp.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return ast.statements.filter(s => !ts.isImportDeclaration(s)).map(s => s.getText(ast))
+      .join("\n").replace(/^export (?:default )?/gm, "");
+  };
+  const compiled = ts.transpileModule(
+    `${stripImports(addFormSrc)}\n${stripImports(explorerSrc)}`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
+  ).outputText;
+
+  const slots = new Map();
+  let activeSlot = null;
+  const pendingEffects = [];
+  const sameDeps = (a, b) => a && b && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+  const hooks = {
+    useState(init) {
+      const slot = activeSlot;
+      const i = slot.cursor++;
+      slot.cells[i] ??= { value: typeof init === "function" ? init() : init };
+      const cell = slot.cells[i];
+      return [cell.value, v => {
+        cell.value = typeof v === "function" ? v(cell.value) : v;
+        slot.writes++;
+      }];
+    },
+    useRef(init) {
+      const slot = activeSlot;
+      const i = slot.cursor++;
+      slot.cells[i] ??= { current: init };
+      return slot.cells[i];
+    },
+    useCallback(cb, deps) {
+      const slot = activeSlot;
+      const i = slot.cursor++;
+      if (!sameDeps(slot.cells[i]?.deps, deps)) slot.cells[i] = { value: cb, deps };
+      return slot.cells[i].value;
+    },
+    useMemo(fn, deps) {
+      const slot = activeSlot;
+      const i = slot.cursor++;
+      if (!sameDeps(slot.cells[i]?.deps, deps)) slot.cells[i] = { value: fn(), deps };
+      return slot.cells[i].value;
+    },
+    useEffect(fn, deps) {
+      const slot = activeSlot;
+      const i = slot.cursor++;
+      if (sameDeps(slot.cells[i]?.deps, deps)) return;
+      pendingEffects.push(() => { slot.cells[i]?.cleanup?.(); slot.cells[i] = { deps, cleanup: fn() }; });
+    },
+    useLayoutEffect(fn, deps) { hooks.useEffect(fn, deps); },
+  };
+  const mockDoc = {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+  };
+  const styles = new Proxy({}, { get: (_, k) => String(k) });
+  const RequestIdSupportText = ({ requestId }) => requestId
+    ? { type: "span", props: { "data-request-id": requestId, children: [`Request ID: ${requestId}`] } }
+    : null;
+  const Passthrough = (name) => (props) => ({ type: name, props });
+  const R = { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: "Fragment" };
+  const FormDataMock = class { constructor(form) { this.values = form.values; } get(k) { return this.values[k] ?? null; } };
+  const mocks = {
+    React: R, document: mockDoc, ...hooks, ...h.auth, ...h.wishlist, ...wishlistData, wishlistCardIdentity,
+    normalizeTargetPriceInput: v => v, normalizeAuthError: h.authApi.normalizeAuthError,
+    Link: Passthrough("Link"), DealArtwork: Passthrough("DealArtwork"),
+    ProductFeedRetry: Passthrough("ProductFeedRetry"), RequestIdSupportText,
+    UxStatePanel: ({ title, description, children }) => ({ type: "UxStatePanel", props: { children: [title, description, children] } }),
+    UxSkeleton: Passthrough("UxSkeleton"), NotificationPreferencesPanel: Passthrough("NotificationPreferencesPanel"),
+    styles, FormData: FormDataMock,
+  };
+  const { WishlistExplorer } = new Function(...Object.keys(mocks), `${compiled}\nreturn { WishlistExplorer };`)(...Object.values(mocks));
+
+  const seenThisRender = new Set();
+  function expand(node, path = "root") {
+    if (node == null || typeof node === "boolean") return null;
+    if (Array.isArray(node)) return node.map((child, idx) => expand(child, `${path}/${idx}`));
+    if (typeof node !== "object") return node;
+    if (typeof node.type === "function") {
+      const slotKey = `${path}/${node.type.name || "Fn"}:${node.props?.key ?? ""}`;
+      seenThisRender.add(slotKey);
+      let slot = slots.get(slotKey);
+      if (!slot) { slot = { cells: [], cursor: 0, writes: 0 }; slots.set(slotKey, slot); }
+      const prev = activeSlot;
+      activeSlot = slot;
+      slot.cursor = 0;
+      const out = node.type(node.props ?? {});
+      activeSlot = prev;
+      return expand(out, slotKey);
+    }
+    const ch = node.props?.children;
+    if (ch !== undefined) {
+      return { ...node, props: { ...node.props, children: Array.isArray(ch) ? ch.map((c, idx) => expand(c, `${path}/${idx}`)) : expand(ch, `${path}/0`) } };
+    }
+    return node;
+  }
+
+  const emptyPreview = [];
+  let tree = null;
+  const render = () => {
+    seenThisRender.clear();
+    tree = expand({ type: WishlistExplorer, props: { wishlistItems: emptyPreview, source: "api" } }, "root");
+    for (const [k, slot] of [...slots.entries()]) {
+      if (!seenThisRender.has(k)) {
+        slot.cells.forEach(c => c?.cleanup?.());
+        slots.delete(k);
+      }
+    }
+    const effs = pendingEffects.splice(0);
+    effs.forEach(fn => fn());
+    return tree;
+  };
+  const allNodes = (node = render()) => {
+    if (!node || typeof node !== "object") return [];
+    if (Array.isArray(node)) return node.flatMap(allNodes);
+    const c = node.props?.children;
+    return [node, ...(Array.isArray(c) ? c.flatMap(allNodes) : c ? allNodes(c) : [])];
+  };
+  const textOf = (node) => {
+    if (node == null || typeof node === "boolean") return "";
+    if (typeof node === "string" || typeof node === "number") return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join(" ");
+    return textOf(node.props?.children);
+  };
+  const fakeButton = () => ({ isConnected: true, focus() {}, checkVisibility: () => true, closest: () => null });
+
+  h.respond(wishlistPath, initialItems, 200);
+  h.respond(`${wishlistPath}/alert-events`, []);
+  render();
+  await settle();
+  render();
+
+  return {
+    ...h, render, allNodes, textOf, fakeButton, slots,
+    dispose() {
+      for (const slot of slots.values()) slot.cells.forEach(c => c?.cleanup?.());
+      slots.clear();
+      h.restore();
+    },
+  };
+}
+
+test("FU01-R01: dismissed card dialog keeps delayed update & delete failures visible, request-ID-backed, retryable without duplicate alerts", async () => {
+  const r = await wishlistRenderHarness([{ ...alertItem, alertActive: true }]);
+  try {
+    // 1. Open personal card management dialog and start delayed Pause update
+    const manageBtn = r.allNodes().find(n => n.type === "button" && n.props.className?.includes("wl-card__manage"));
+    assert.ok(manageBtn);
+    manageBtn.props.onClick({ currentTarget: r.fakeButton() });
+    r.render();
+
+    const pauseBtn = r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === `Pause alert for ${alertItem.title}`);
+    assert.ok(pauseBtn, "Pause button visible inside open dialog");
+    const updateReply = r.defer(`${wishlistPath}/${alertItem.id}/alert`);
+    pauseBtn.props.onClick();
+    r.render();
+
+    // Dismiss the management dialog before the backend response returns
+    const closeBtn = r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog");
+    assert.ok(closeBtn);
+    closeBtn.props.onClick();
+    r.render();
+    assert.equal(r.allNodes().filter(n => n.type === "dialog").length, 0, "dialog must be closed");
+
+    // Backend fails with synthetic Request ID
+    updateReply({ message: "Alert service temporarily unavailable" }, 503, "nx-fu01-r01-upd");
+    await settle();
+    const afterFail = r.allNodes();
+    const alerts = afterFail.filter(n => n.props?.role === "alert");
+    assert.equal(alerts.length, 1, "exactly one workspace alert (no duplicate live regions)");
+    const alertText = r.textOf(alerts[0]);
+    assert.match(alertText, new RegExp(alertItem.title));
+    assert.match(alertText, /nx-fu01-r01-upd/);
+
+    // Reopening the dialog moves alert back inside dialog without duplicating role="alert"
+    r.allNodes().find(n => n.type === "button" && n.props.className?.includes("wl-card__manage")).props.onClick({ currentTarget: r.fakeButton() });
+    assert.equal(r.allNodes().filter(n => n.props?.role === "alert").length, 1, "single alert inside reopened dialog");
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog").props.onClick();
+
+    // Retry directly from workspace banner WITHOUT reopening the dialog -> delayed success
+    const retryUpdateReply = r.defer(`${wishlistPath}/${alertItem.id}/alert`);
+    r.allNodes().find(n => n.type === "button" && r.textOf(n).trim() === "Retry alert update").props.onClick();
+    await settle();
+    const updatedItem = { ...alertItem, alertActive: false };
+    r.respond(`${wishlistPath}/alert-events`, []);
+    retryUpdateReply(updatedItem, 200);
+    await settle();
+
+    const statusNodes = r.allNodes().filter(n => n.type === "p" && n.props?.role === "status" && r.textOf(n).includes("paused"));
+    assert.equal(statusNodes.length, 1, "post-dismissal update success shows dismissible status");
+    const dismissStatus = r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Dismiss status message");
+    assert.ok(dismissStatus);
+    dismissStatus.props.onClick();
+    assert.equal(r.allNodes().filter(n => n.type === "p" && n.props?.role === "status" && r.textOf(n).includes("paused")).length, 0);
+
+    // 2. Open dialog, start delayed removal, dismiss dialog before failure -> visible & retryable
+    r.allNodes().find(n => n.type === "button" && n.props.className?.includes("wl-card__manage")).props.onClick({ currentTarget: r.fakeButton() });
+    r.render();
+    const removeBtn = r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === `Remove ${alertItem.title}`);
+    const delFailReply = r.defer(`${wishlistPath}/${alertItem.id}`);
+    removeBtn.props.onClick({ currentTarget: r.fakeButton() });
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog").props.onClick();
+
+    delFailReply({ message: "Database timeout" }, 503, "nx-fu01-r01-del");
+    await settle();
+    const delAlerts = r.allNodes().filter(n => n.props?.role === "alert");
+    assert.equal(delAlerts.length, 1, "exactly one workspace alert for dismissed removal failure");
+    assert.match(r.textOf(delAlerts[0]), /nx-fu01-r01-del/);
+
+    // Retry removal without reopening dialog -> succeeds & Dismiss works cleanly
+    const delSuccessReply = r.defer(`${wishlistPath}/${alertItem.id}`);
+    r.allNodes().find(n => n.type === "button" && r.textOf(n).trim() === "Retry removal").props.onClick();
+    await settle();
+    delSuccessReply({}, 204);
+    await settle();
+    const delStatus = r.allNodes().filter(n => n.type === "p" && n.props?.role === "status" && r.textOf(n).includes("removed"));
+    assert.equal(delStatus.length, 1, "delayed deletion success stays visible & dismissible");
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Dismiss status message").props.onClick();
+    assert.equal(r.allNodes().filter(n => n.type === "p" && n.props?.role === "status" && r.textOf(n).includes("removed")).length, 0);
+  } finally {
+    r.dispose();
+  }
+});
+
+test("FU01-R02: add-dialog lifecycle preserves same-session close/reopen safety and isolates logout, account switch & unmount", async () => {
+  // Part A: close during in-flight add + reopen blocks duplicate + succeeds after close
+  const r = await wishlistRenderHarness([alertItem]);
+  try {
+    const openAddDialog = () => {
+      const btn = r.allNodes().find(n => n.type === "button" && r.textOf(n).includes("Add game"));
+      btn.props.onClick({ currentTarget: r.fakeButton() });
+      r.render();
+    };
+    const fakeFormEvent = (title = "Hades II") => ({
+      preventDefault() {},
+      currentTarget: {
+        values: { title, store: "Steam", currentPrice: "$29.99", targetPrice: "$19.99", lowestEver: "", discount: "", priority: "high", status: "tracking", alertActive: "on" },
+        reset() {},
+        querySelector: () => null,
+      },
+    });
+
+    openAddDialog();
+    const delayedAdd = r.defer(wishlistPath);
+    const form = r.allNodes().find(n => n.type === "form" && n.props.className === "wl-add-form");
+    const firstSubmit = form.props.onSubmit(fakeFormEvent("Hades II"));
+    r.render();
+
+    // Close Add dialog while POST is still in flight
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog").props.onClick();
+    r.render();
+    assert.equal(r.allNodes().filter(n => n.type === "dialog").length, 0);
+
+    // Reopen Add dialog while first POST is still in flight -> inputs & button disabled, duplicate blocked
+    openAddDialog();
+    const reopenedForm = r.allNodes().find(n => n.type === "form" && n.props.className === "wl-add-form");
+    const reopenedSubmitBtn = r.allNodes().find(n => n.type === "button" && n.props.type === "submit");
+    assert.equal(reopenedForm.props["aria-busy"], true);
+    assert.equal(reopenedSubmitBtn.props.disabled, true);
+    const callsBeforeDup = r.calls.length;
+    await reopenedForm.props.onSubmit(fakeFormEvent("Duplicate Game"));
+    assert.equal(r.calls.length, callsBeforeDup, "duplicate submission blocked while add is in flight");
+
+    // Close again, then let original POST settle with 201 -> item appears & dismissible workspace status shows
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog").props.onClick();
+    r.render();
+    const created = { ...alertItem, id: 101, title: "Hades II" };
+    r.respond(`${wishlistPath}/alert-events`, []);
+    delayedAdd(created, 201);
+    await firstSubmit;
+    await settle();
+
+    const bodyText = r.textOf(r.render());
+    assert.match(bodyText, /Hades II/);
+    assert.match(bodyText, /Hades II was added to your personal wishlist/);
+    assert.equal(r.allNodes().filter(n => n.props?.role === "alert").length, 0);
+
+    // Delayed add FAILURE after dialog dismissal -> workspace alert with requestId + Retry add + Dismiss
+    openAddDialog();
+    const failedAdd = r.defer(wishlistPath);
+    const secondForm = r.allNodes().find(n => n.type === "form" && n.props.className === "wl-add-form");
+    const failSubmit = secondForm.props.onSubmit(fakeFormEvent("Silksong"));
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Close wishlist dialog").props.onClick();
+    r.render();
+    failedAdd({ message: "Wishlist storage busy" }, 503, "nx-fu01-r02-add");
+    await failSubmit;
+    await settle();
+    const addAlerts = r.allNodes().filter(n => n.props?.role === "alert");
+    assert.equal(addAlerts.length, 1);
+    assert.match(r.textOf(addAlerts[0]), /Silksong/);
+    assert.match(r.textOf(addAlerts[0]), /nx-fu01-r02-add/);
+    assert.ok(r.allNodes().find(n => n.type === "button" && r.textOf(n).trim() === "Retry add"));
+    r.allNodes().find(n => n.type === "button" && n.props["aria-label"] === "Dismiss add error").props.onClick();
+    assert.equal(r.allNodes().filter(n => n.props?.role === "alert").length, 0);
+  } finally {
+    r.dispose();
+  }
+
+  // Part B: account switch & logout during delayed add discard stale completion & keep Account B clean & unlocked
+  for (const mode of ["switch-account", "logout", "unmount"]) {
+    const r2 = await wishlistRenderHarness([alertItem]);
+    try {
+      r2.allNodes().find(n => n.type === "button" && r2.textOf(n).includes("Add game")).props.onClick({ currentTarget: r2.fakeButton() });
+      r2.render();
+      const delayed = r2.defer(wishlistPath);
+      const pending = r2.allNodes().find(n => n.type === "form" && n.props.className === "wl-add-form").props.onSubmit({
+        preventDefault() {},
+        currentTarget: {
+          values: { title: "Account A Secret", store: "Steam", currentPrice: "$10.00", targetPrice: "$5.00", lowestEver: "", discount: "", priority: "medium", status: "tracking", alertActive: "on" },
+          reset() {}, querySelector: () => null,
+        },
+      });
+      if (mode === "switch-account") {
+        r2.respond(wishlistPath, []);
+        r2.respond(`${wishlistPath}/alert-events`, []);
+        r2.auth.startAuthSession(sentinelSession(2, "account-b-token"));
+        await settle();
+        r2.render();
+      } else if (mode === "logout") {
+        r2.respond("/api/auth/logout", {});
+        await r2.auth.logout();
+        await settle();
+        r2.render();
+      } else {
+        // Navigate away (unmount WishlistExplorer)
+        for (const slot of r2.slots.values()) slot.cells.forEach(c => c?.cleanup?.());
+      }
+      const rootSlot = r2.slots.get("root/WishlistExplorer:");
+      const writesBefore = rootSlot?.writes ?? 0;
+      delayed({ ...alertItem, id: 777, title: "Account A Secret" }, 201);
+      await pending;
+      await settle();
+      if (mode === "unmount") {
+        assert.equal(rootSlot.writes, writesBefore, "no state writes after unmount");
+      } else {
+        const rendered = r2.render();
+        assert.doesNotMatch(r2.textOf(rendered), /Account A Secret/, `stale item must not leak on ${mode}`);
+        assert.equal(r2.allNodes().filter(n => n.props?.role === "alert").length, 0);
+        if (mode === "switch-account") {
+          r2.allNodes().find(n => n.type === "button" && r2.textOf(n).includes("Add game")).props.onClick({ currentTarget: r2.fakeButton() });
+          r2.render();
+          const submitB = r2.allNodes().find(n => n.type === "button" && n.props.type === "submit");
+          assert.equal(submitB.props.disabled, false, "Account B add dialog must not be locked by Account A in-flight request");
+        }
+      }
+    } finally {
+      r2.dispose();
+    }
+  }
 });
