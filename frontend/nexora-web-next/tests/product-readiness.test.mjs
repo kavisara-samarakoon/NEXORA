@@ -320,7 +320,7 @@ async function sentinelChatHarness() {
     const index = responses.findIndex(next => next.path === path);
     assert.ok(index >= 0, `unexpected protected/auth request ${path}`);
     const [next] = responses.splice(index, 1);
-    return next.reply();
+    return next.reply(init.signal);
   };
   auth.startAuthSession(sentinelSession());
   let cursor = 0;
@@ -397,6 +397,10 @@ async function sentinelChatHarness() {
       render();
       find(node => node.type === "button" && node.props.children.includes("Cancel")).props.onClick();
     },
+    questionStatus() {
+      render();
+      return find(node => node.props.role === "status")?.props.children.join("");
+    },
     submit(message) { return this.prepareSubmit(message)(); },
     dispose() { cells.forEach(cell => cell.cleanup?.()); },
     respond(path, value, status = 200, requestId = null, refreshCookie = null) {
@@ -409,12 +413,12 @@ async function sentinelChatHarness() {
       let resolve;
       let reject;
       const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-      responses.push({ path, reply: () => promise });
       const reply = (value, status = 200, requestId = null, refreshCookie = null) => {
         const headers = requestId ? { "X-NEXORA-Request-ID": requestId } : {};
         if (refreshCookie) headers["Set-Cookie"] = refreshCookie;
         resolve(status === 204 ? new Response(null, { status, headers }) : Response.json(value, { status, headers }));
       };
+      responses.push({ path, reply: signal => { reply.signal = signal; return promise; } });
       reply.reject = error => reject(error);
       return reply;
     },
@@ -4423,14 +4427,15 @@ async function notificationPreferencesHarness(consumer = "SettingsCenter", { bef
   const onAuthenticationRequired = new Function(...Object.keys(callbackMocks),
     `${compile(callbackDeclaration.getText(consumerAst))}\nreturn ${callbackName};`)(...Object.values(callbackMocks));
   const propsFactory = new Function("React", "NotificationPreferencesPanel", "authToken", callbackName,
-    "setAuthToken", "onAuthenticationRequired", "onTokenChanged",
+    "setAuthToken", "onAuthenticationRequired", "onTokenChanged", "consumerSessionRevision",
     `${compile(`const panel = ${panelJsx.getText(consumerAst)};`)}\nreturn panel.props;`);
   let handlers;
   const render = () => {
     if (!authToken) return handlers;
     cursor = 0;
     const props = propsFactory(react, Panel, authToken, onAuthenticationRequired,
-      setAuthToken, onAuthenticationRequired, setAuthToken);
+      setAuthToken, onAuthenticationRequired, setAuthToken, h.auth.readAuthSessionRevision());
+    if (consumer === "SettingsCenter") assert.equal(props.key, h.auth.readAuthSessionRevision());
     assert.equal(props.onTokenChanged, setAuthToken);
     assert.equal(props.onAuthenticationRequired, onAuthenticationRequired);
     handlers = Panel(props);
@@ -6260,17 +6265,46 @@ test("F3-R06 retired Sentinel 401 cannot start refresh", async () => {
   } finally { h.restore(); }
 });
 
-test("F3-R06 superseded Sentinel 401 leaves the current answer and session intact", async () => {
+test("F3-R06 Sentinel ignores a duplicate submit before rerender without aborting the original", async () => {
   const h = await sentinelChatHarness();
   try {
     const submit = h.prepareSubmit("Fixture prompt");
     const reply = h.defer(insightPath), pending = submit();
-    h.respond(insightPath, sentinelAnswer("Current answer")); await submit();
+    await submit();
+    const requests = h.calls.filter(call => call.path === insightPath);
+    assert.equal(requests.length, 1);
+    assert.equal(reply.signal.aborted, false);
+    assert.equal(h.input().disabled, true);
+    reply(sentinelAnswer("Original answer"));
+    await pending;
+    assert.deepEqual(h.answer(), sentinelAnswer("Original answer"));
+    assert.equal(h.input().disabled, false);
+    assert.equal(f3Refreshes(h).length, 0);
+  } finally { h.restore(); }
+});
+
+test("F3-R06 superseded Sentinel 401 leaves the current answer and session intact", async () => {
+  const h = await sentinelChatHarness();
+  try {
     const revision = h.auth.readAuthSessionRevision();
+    const reply = h.defer(insightPath), pending = h.submit("Original prompt");
+    h.cancelQuestion();
+    assert.equal(reply.signal.aborted, true);
+    assert.equal(h.questionStatus(), "Request cancelled. Your question is ready to edit.");
+    assert.equal(h.input().value, "Original prompt");
+    assert.equal(h.input().disabled, false);
+    h.respond(insightPath, sentinelAnswer("Current answer"));
+    await h.submit("Replacement prompt");
+    assert.deepEqual(h.calls.filter(call => call.path === insightPath).map(call => call.body.message),
+      ["Original prompt", "Replacement prompt"]);
+    assert.equal(h.questionStatus(), undefined);
+    assert.deepEqual(h.answer(), sentinelAnswer("Current answer"));
+    // Simulate a transport that still resolves the retired request after abort.
     h.respond(refreshPath, {}, 401); reply({}, 401); await pending;
     assert.equal(f3Refreshes(h).length, 0);
     assert.deepEqual(h.answer(), sentinelAnswer("Current answer"));
     assert.equal(h.auth.readAuthSessionRevision(), revision);
+    assert.equal(h.auth.readAuthToken(), "initial");
   } finally { h.restore(); }
 });
 

@@ -91,7 +91,8 @@ export default function SentinelChat() {
     SentinelInsightError,
     "code" | "message" | "requestId"
   > | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [requestState, setRequestState] = useState<"idle" | "submitting" | "cancelled">("idle");
+  const isSubmitting = requestState === "submitting";
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [sessionRetryKey, setSessionRetryKey] = useState(0);
   const [authState, setAuthState] = useState<GatewayAuthState>("checking");
@@ -108,11 +109,12 @@ export default function SentinelChat() {
     setSubmittedMessage(null);
     setGatewayResponse(null);
     setGatewayError(null);
-    setIsSubmitting(false);
+    setRequestState("idle");
   }, []);
 
   function returnMessageToComposer(message: string) {
     if (!requestLifetime.current || renderSessionRevision !== readAuthSessionRevision()) return;
+    if (requestState === "cancelled") setRequestState("idle");
     setDraft(message);
     setGatewayError(null);
     window.requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -187,7 +189,7 @@ export default function SentinelChat() {
     setGatewayResponse(null);
     setGatewayError(null);
 
-    setIsSubmitting(true);
+    setRequestState("submitting");
     try {
       const result = await withSentinelAuthRetry(
         authToken,
@@ -217,7 +219,7 @@ export default function SentinelChat() {
     } finally {
       if (inFlight.current === controller) inFlight.current = null;
       if (isCurrent()) {
-        setIsSubmitting(false);
+        setRequestState("idle");
       }
     }
   }
@@ -230,10 +232,11 @@ export default function SentinelChat() {
         <h2 id="sentinel-chat-title">{submittedMessage ? "Your question" : "What would you like to know?"}</h2>
         {isSubmitting && (
           <button type="button" onClick={() => {
+            if (renderSessionRevision !== readAuthSessionRevision() || !inFlight.current) return;
             requestGuardRef.current.invalidate();
-            inFlight.current?.abort();
+            inFlight.current.abort();
             inFlight.current = null;
-            setIsSubmitting(false);
+            setRequestState("cancelled");
             setSubmittedMessage(null);
             if (submittedMessage) returnMessageToComposer(submittedMessage);
           }}>Cancel</button>
@@ -248,6 +251,7 @@ export default function SentinelChat() {
       <div role="log" aria-live="polite" aria-label="Sentinel conversation">
         {submittedMessage && <p className="question">{submittedMessage}</p>}
         {isSubmitting && <p role="status">Preparing your answer…</p>}
+        {requestState === "cancelled" && <p role="status">Request cancelled. Your question is ready to edit.</p>}
         {gatewayResponse && <GatewayResponseCard response={gatewayResponse} />}
         {gatewayError && <div role="alert">
           <strong>{gatewayError.code === "rate_limit_exceeded" ? "Request limit reached" : "Sentinel unavailable"}</strong>
@@ -275,7 +279,10 @@ export default function SentinelChat() {
         <div className="composer">
           <label className="sr-only" htmlFor="sentinel-message">Message Sentinel</label>
           <input id="sentinel-message" ref={composerInputRef} type="text" value={draft} disabled={isSubmitting}
-            maxLength={500} autoComplete="off" onChange={event => setDraft(event.target.value)}
+            maxLength={500} autoComplete="off" onChange={event => {
+              if (requestState === "cancelled") setRequestState("idle");
+              setDraft(event.target.value);
+            }}
             aria-describedby="sentinel-composer-help" placeholder="Ask Sentinel…" />
           <button type="submit" aria-label="Send message to Sentinel" disabled={!signedIn || !draft.trim() || busy}>
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
