@@ -7,6 +7,7 @@ import {
   AUTH_STATE_EVENT, changeAccountPassword, clearAuthToken, ensureAuthToken, isAuthSessionInvalidatedError,
   logout, readAuthSessionRevision, readAuthToken, withAuthSessionRetry,
 } from "@/lib/auth-client";
+import AccountMail from "./AccountMail";
 import AuthPasswordField from "./AuthPasswordField";
 import { authFieldError } from "@/lib/auth-form";
 import AccountIcon from "./AccountIcon";
@@ -16,6 +17,7 @@ import scene from "./AccountScene.module.css";
 import styles from "./SecurityProduct.module.css";
 
 const labels = {
+  EMAIL_VERIFIED: "Email verified",
   PASSWORD_CHANGED: "Password changed",
   SESSION_REVOKED: "Session revoked",
   REGISTER_SUCCESS: "Account created",
@@ -266,7 +268,11 @@ export default function SecurityCenter() {
           <h2>Activity unavailable</h2>
           <p>{state.message}</p><RequestIdSupportText requestId={state.requestId} />
         </div>}
-        {state.status === "ready" && <Activity account={state.account} choose={setAction} />}
+        {state.status === "ready" && <>
+          {state.account.emailVerified ? <small>Email verified</small> :
+            <AccountMail flow="verification" key={revision} onVerified={() => setReload(value => value + 1)} />}
+          <Activity account={state.account} choose={setAction} />
+        </>}
         {(state.status === "ready" || state.status === "error") && (
           <div className={scene.actions}>
             <button className={scene.control} type="button" onClick={() => {

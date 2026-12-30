@@ -6,7 +6,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
+import java.util.UUID;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -36,8 +37,70 @@ public class WishlistPriceRefreshService {
         this.priceHistoryService = priceHistoryService;
     }
 
-    @Transactional
+    private RefreshCoordinator coordinator;
+
+    @Autowired
+    void coordinate(RefreshCoordinator coordinator) { this.coordinator = coordinator; }
+
     public WishlistPriceRefreshSummary refreshActiveWishlistAlerts() {
+        if (coordinator != null) return refreshDue();
+        return refreshUncoordinated();
+    }
+
+    private WishlistPriceRefreshSummary refreshDue() {
+        int scanned = 0, updated = 0, events = 0, skipped = 0;
+        if (!WishlistRefreshSupport.SCHEDULED_SOURCE.equals(priceSnapshotProvider.priceHistorySource())) {
+            throw new IllegalStateException("Verified scheduled provider required");
+        }
+        for (var candidate : coordinator.due()) {
+            scanned++;
+            try {
+                UUID owner = coordinator.claim(candidate.userId(), candidate.id(), true);
+                if (owner == null) { skipped++; continue; }
+                var snapshot = wishlistItemRepository.findByIdAndUserIdAndActiveTrue(candidate.id(), candidate.userId());
+                var result = snapshot.filter(WishlistItem::isAlertActive)
+                        .flatMap(item -> lookup(item, () -> priceSnapshotProvider.findVerifiedOffer(item)));
+                var outcome = coordinator.persist(() -> {
+                    var current = wishlistItemRepository.findForUpdateByIdAndUserIdAndActiveTrue(
+                            candidate.id(), candidate.userId());
+                    if (current.isEmpty()) return null;
+                    var item = current.get();
+                    boolean valid = item.isAlertActive() && WishlistRefreshSupport.isUsdEligible(item.getCurrency())
+                            && result.filter(offer -> WishlistRefreshSupport.canApplyOffer(item.getExternalGameId(), offer)
+                                && (item.getLastCheckedAt() == null || !offer.observedAt().isBefore(
+                                        item.getLastCheckedAt().toInstant(ZoneOffset.UTC)))).isPresent();
+                    if (!coordinator.complete(candidate.id(), owner, valid) || !valid) return null;
+                    return apply(item, result.orElseThrow());
+                });
+                if (outcome == null) skipped++;
+                else {
+                    if (outcome.changed()) updated++;
+                    if (outcome.event()) events++;
+                }
+            } catch (RuntimeException failure) {
+                skipped++;
+                LOGGER.warn("Scheduled price unavailable type={}", failure.getClass().getSimpleName());
+            }
+        }
+        return new WishlistPriceRefreshSummary(scanned, updated, events, skipped);
+    }
+
+    private record Outcome(boolean changed, boolean event) {}
+
+    private Outcome apply(WishlistItem item, CheapSharkWishlistLiveLookup.ObservedOffer offer) {
+        String source = WishlistRefreshSupport.SCHEDULED_SOURCE;
+        boolean reached = WishlistRefreshSupport.isVerifiedProviderSource(item.getPriceSource())
+                && evaluate(item).targetReached();
+        item.markChecked(LocalDateTime.ofInstant(offer.observedAt(), ZoneOffset.UTC));
+        boolean changed = WishlistRefreshSupport.applyVerifiedOffer(item, offer, source);
+        if (changed) wishlistItemRepository.save(item);
+        priceHistoryService.recordSnapshot(item.getUserId(), item, source);
+        var current = evaluate(item);
+        return new Outcome(changed, !reached && current.targetReached()
+                && alertEventRecorder.recordTargetReachedEvent(item.getUserId(), item, current, source));
+    }
+
+    private WishlistPriceRefreshSummary refreshUncoordinated() {
         int scannedItems = 0;
         int refreshedItems = 0;
         int targetReachedEventsCreated = 0;
@@ -79,17 +142,9 @@ public class WishlistPriceRefreshService {
                     continue;
                 }
 
-                item.markChecked(checkedAt);
-                if (WishlistRefreshSupport.applyVerifiedOffer(item, observed.get(), source)) {
-                    wishlistItemRepository.save(item);
-                    refreshedItems++;
-                }
-                priceHistoryService.recordSnapshot(item.getUserId(), item, source);
-                WishlistAlertEvaluation current = evaluate(item);
-                if ((!wasVerified || !previousEvaluation.targetReached()) && current.targetReached()
-                        && alertEventRecorder.recordTargetReachedEvent(item.getUserId(), item, current, source)) {
-                    targetReachedEventsCreated++;
-                }
+                Outcome outcome = apply(item, observed.get());
+                if (outcome.changed()) refreshedItems++;
+                if (outcome.event()) targetReachedEventsCreated++;
                 continue;
             }
 
@@ -133,7 +188,7 @@ public class WishlistPriceRefreshService {
             return result == null ? Optional.empty() : result;
         } catch (RuntimeException exception) {
             LOGGER.warn("Wishlist price provider failed for item {}; skipping it ({})",
-                    item.getId(), exception.getMessage());
+                    item.getId(), exception.getClass().getSimpleName());
             return Optional.empty();
         }
     }

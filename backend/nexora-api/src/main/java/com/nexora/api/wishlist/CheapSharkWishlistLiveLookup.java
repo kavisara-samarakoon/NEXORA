@@ -5,7 +5,6 @@ import com.nexora.api.deals.CheapSharkDealMapper;
 import com.nexora.api.deals.CheapSharkDealResponse;
 import com.nexora.api.deals.CheapSharkStoreDirectory;
 import com.nexora.api.deals.ExternalDealsCache;
-import com.nexora.api.deals.ExternalDealsCacheEntry;
 import com.nexora.api.deals.ExternalDealsCacheKey;
 import com.nexora.api.deals.ExternalDealsProperties;
 import com.nexora.api.deals.ExternalProviderRequestBudget;
@@ -14,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.nexora.api.config.OperationalLimits;
+import java.time.Instant;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -35,6 +36,19 @@ public class CheapSharkWishlistLiveLookup {
     private final ExternalDealsProperties externalDealsProperties;
     private final ExternalProviderRequestBudget requestBudget;
     private final ExternalDealsCache cache;
+    private OperationalLimits limits;
+
+    @Autowired(required = false)
+    void coordinate(OperationalLimits limits) { this.limits = limits; }
+
+    private <T> T request(Supplier<T> supplier) {
+        return requestBudget.execute(() -> {
+            if (limits != null && !limits.take("wishlist:cheapshark", 60, 60)) {
+                throw new IllegalStateException("Wishlist provider budget exhausted");
+            }
+            return supplier.get();
+        });
+    }
 
     public CheapSharkWishlistLiveLookup(
             CheapSharkDealClient cheapSharkDealClient,
@@ -67,14 +81,14 @@ public class CheapSharkWishlistLiveLookup {
             return Map.of();
         }
         if (cache != null && externalDealsProperties.getCache().isEnabled()) {
-            ExternalDealsCacheEntry<Map<String, String>> cached = cache.getStoreLookup();
-            if (cache.isFresh(cached) && cached.value() != null && !cached.value().isEmpty()) {
-                return cached.value();
+            var cached = cache.freshStores();
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
         }
         try {
             Map<String, String> lookup = storeDirectory.toLookup(
-                    requestBudget.execute(cheapSharkDealClient::getStores)
+                    request(cheapSharkDealClient::getStores)
             );
             if (lookup != null && !lookup.isEmpty()
                     && cache != null && externalDealsProperties.getCache().isEnabled()) {
@@ -82,7 +96,7 @@ public class CheapSharkWishlistLiveLookup {
             }
             return lookup == null ? Map.of() : lookup;
         } catch (RuntimeException exception) {
-            LOGGER.warn("CheapShark stores lookup unavailable ({})", exception.getMessage());
+            LOGGER.warn("CheapShark stores lookup unavailable ({})", exception.getClass().getSimpleName());
             return Map.of();
         }
     }
@@ -106,7 +120,16 @@ public class CheapSharkWishlistLiveLookup {
             return Optional.empty();
         }
 
-        return matchOffer(title, store, externalGameId, loadDeals(title.trim()), () -> storeLookup);
+        return lookupPage(title, store, externalGameId, storeLookup, LOOKUP_PAGE_SIZE);
+    }
+
+    Optional<ObservedOffer> lookupPage(String title, String store, String externalGameId,
+                                       Map<String, String> stores, int pageSize) {
+        if (!isEnabled() || stores.isEmpty() || title == null || title.isBlank()) return Optional.empty();
+        var page = loadDeals(title.trim(), pageSize);
+        return matchOffer(title, store, externalGameId, page.deals(), () -> stores)
+                .map(o -> new ObservedOffer(o.priceLabel(), o.priceAmount(), o.currency(), o.discount(),
+                        o.externalGameId(), o.externalDealId(), o.thumbUrl(), page.fetchedAt()));
     }
 
     static Optional<ObservedOffer> matchOffer(
@@ -200,32 +223,25 @@ public class CheapSharkWishlistLiveLookup {
         ));
     }
 
-    private List<CheapSharkDealResponse> loadDeals(String trimmedTitle) {
-        if (cache != null && externalDealsProperties.getCache().isEnabled()) {
-            ExternalDealsCacheKey key = ExternalDealsCacheKey.of(LOOKUP_PAGE_SIZE, trimmedTitle, null);
-            ExternalDealsCacheEntry<List<CheapSharkDealResponse>> cached = cache.getDeals(key);
-            if (cache.isFresh(cached) && cached.value() != null) {
-                return cached.value();
-            }
-            try {
-                List<CheapSharkDealResponse> fresh = requestBudget.execute(() ->
-                        cheapSharkDealClient.getDeals(LOOKUP_PAGE_SIZE, trimmedTitle, null));
-                if (fresh != null) {
-                    cache.putDeals(key, fresh);
-                }
-                return fresh;
-            } catch (RuntimeException exception) {
-                LOGGER.warn("CheapShark lookup failed for wishlist item ({})", exception.getMessage());
-                return List.of();
+    private record Page(List<CheapSharkDealResponse> deals, Instant fetchedAt) {}
+
+    private Page loadDeals(String title, int pageSize) {
+        boolean caching = cache != null && externalDealsProperties.getCache().isEnabled();
+        var key = ExternalDealsCacheKey.of(pageSize, title, null);
+        if (caching) {
+            var cached = cache.freshPage(key);
+            if (cached != null && cached.value() != null && cached.fetchedAt() != null) {
+                return new Page(cached.value(), cached.fetchedAt().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
             }
         }
-
         try {
-            return requestBudget.execute(() ->
-                    cheapSharkDealClient.getDeals(LOOKUP_PAGE_SIZE, trimmedTitle, null));
-        } catch (RuntimeException exception) {
-            LOGGER.warn("CheapShark lookup failed for wishlist item ({})", exception.getMessage());
-            return List.of();
+            var fresh = request(() -> cheapSharkDealClient.getDeals(pageSize, title, null));
+            if (fresh == null) return new Page(List.of(), null);
+            Instant observed = caching ? cache.putDeals(key, fresh) : Instant.now();
+            return new Page(fresh, observed.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        } catch (RuntimeException failure) {
+            LOGGER.warn("Wishlist provider unavailable type={}", failure.getClass().getSimpleName());
+            return new Page(List.of(), null);
         }
     }
 
@@ -309,8 +325,13 @@ public class CheapSharkWishlistLiveLookup {
             String discount,
             String externalGameId,
             String externalDealId,
-            String thumbUrl
+            String thumbUrl,
+            Instant observedAt
     ) {
+        public ObservedOffer(String label, BigDecimal amount, String currency, String discount,
+                             String game, String deal, String thumb) {
+            this(label, amount, currency, discount, game, deal, thumb, Instant.now());
+        }
     }
 
     private record Candidate(

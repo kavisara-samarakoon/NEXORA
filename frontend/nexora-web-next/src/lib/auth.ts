@@ -172,6 +172,7 @@ async function readJson(response: Response): Promise<unknown> {
 async function authRequest(
   path: string,
   init: RequestInit,
+  expectedStatus?: number,
 ): Promise<unknown> {
   let response: Response;
 
@@ -200,6 +201,12 @@ async function authRequest(
     );
   }
 
+  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+    throw new AuthRequestError({
+      status: null, code: "invalid_response",
+      message: "The authentication service did not confirm this operation.",
+    }, readResponseRequestId(response));
+  }
   return data;
 }
 
@@ -235,8 +242,11 @@ export function getCsrfToken(): Promise<string> {
 
 async function stateChangingAuthRequest(
   path: "/api/auth/login" | "/api/auth/register" | "/api/auth/refresh" | "/api/auth/logout"
-    | "/api/auth/password" | "/api/auth/sessions/revoke",
+    | "/api/auth/password" | "/api/auth/sessions/revoke"
+    | "/api/auth/recovery/request" | "/api/auth/recovery/confirm"
+    | "/api/auth/verification/request" | "/api/auth/verification/confirm",
   init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> },
+  expectedStatus?: number,
 ): Promise<unknown> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const csrfToken = await getCsrfToken();
@@ -248,7 +258,7 @@ async function stateChangingAuthRequest(
           ...init.headers,
           [AUTH_CSRF_HEADER_NAME]: csrfToken,
         },
-      });
+      }, expectedStatus);
     } catch (error) {
       if (attempt === 0 && normalizeAuthError(error).status === 403) {
         if (currentCsrfToken === csrfToken) {
@@ -381,7 +391,7 @@ export function normalizeAuthError(error: unknown): AuthError {
 }
 
 export type SecurityEvent = {
-  type: "LOGIN_SUCCESS" | "REGISTER_SUCCESS" | "REFRESH_SUCCESS" | "PASSWORD_CHANGED" | "SESSION_REVOKED";
+  type: "LOGIN_SUCCESS" | "REGISTER_SUCCESS" | "REFRESH_SUCCESS" | "PASSWORD_CHANGED" | "SESSION_REVOKED" | "EMAIL_VERIFIED";
   occurredAt: string;
 };
 
@@ -402,6 +412,7 @@ function isAccountSession(value: unknown): value is AccountSession {
 }
 
 export type AccountSecurity = {
+  emailVerified: boolean;
   sessions: AccountSession[];
   username: string;
   activeSessions: number;
@@ -412,7 +423,7 @@ function isSecurityEvent(event: unknown): event is SecurityEvent {
   if (!event || typeof event !== "object") return false;
   const { type, occurredAt } = event as Partial<SecurityEvent>;
   return (type === "LOGIN_SUCCESS" || type === "REGISTER_SUCCESS" || type === "REFRESH_SUCCESS"
-    || type === "PASSWORD_CHANGED" || type === "SESSION_REVOKED")
+    || type === "PASSWORD_CHANGED" || type === "SESSION_REVOKED" || type === "EMAIL_VERIFIED")
     && typeof occurredAt === "string" && Number.isFinite(Date.parse(occurredAt));
 }
 
@@ -422,7 +433,7 @@ export async function getAccountSecurity(token: string, signal?: AbortSignal): P
     method: "GET",
     headers: { Authorization: `Bearer ${token}` },
   }) as Partial<AccountSecurity> | null;
-  if (!data || typeof data.username !== "string" || !data.username.trim()
+  if (!data || typeof data.emailVerified !== "boolean" || typeof data.username !== "string" || !data.username.trim()
       || typeof data.activeSessions !== "number" || !Number.isSafeInteger(data.activeSessions)
       || !Array.isArray(data.sessions) || data.sessions.length > 12 || data.activeSessions < data.sessions.length
       || !data.sessions.every(isAccountSession) || data.sessions.filter(s => s.current).length !== 1
@@ -435,7 +446,7 @@ export async function getAccountSecurity(token: string, signal?: AbortSignal): P
       message: "Your security activity could not be read. Try refreshing.",
     });
   }
-  return { username: data.username, sessions: data.sessions, activeSessions: data.activeSessions, events: data.events };
+  return { emailVerified: data.emailVerified, username: data.username, sessions: data.sessions, activeSessions: data.activeSessions, events: data.events };
 }
 
 async function securityAction(path: "/api/auth/password" | "/api/auth/sessions/revoke",
@@ -453,4 +464,36 @@ export function revokeSession(token: string, sessionId: string) {
 
 export function changePassword(token: string, currentPassword: string, newPassword: string) {
   return securityAction("/api/auth/password", token, { currentPassword, newPassword });
+}
+
+export type Capabilities = {
+  verification: boolean;
+  recovery: boolean;
+  alertEmail: boolean;
+  scheduledRefresh: boolean;
+};
+
+export async function getCapabilities(signal: AbortSignal): Promise<Capabilities | null> {
+  const data = await authRequest("/api/auth/capabilities", { method: "GET", signal }) as Partial<Capabilities> | null;
+  if (!data || typeof data.verification !== "boolean" || typeof data.recovery !== "boolean"
+    || typeof data.alertEmail !== "boolean" || typeof data.scheduledRefresh !== "boolean") return null;
+  return { verification: data.verification, recovery: data.recovery,
+    alertEmail: data.alertEmail, scheduledRefresh: data.scheduledRefresh };
+}
+
+type Challenge =
+  | { flow: "recovery"; step: "request"; body: { email: string } }
+  | { flow: "recovery"; step: "confirm"; body: { code: string; newPassword: string } }
+  | { flow: "verification"; step: "request"; token: string; body: null }
+  | { flow: "verification"; step: "confirm"; token: string; body: { code: string } };
+
+export async function submitChallenge(input: Challenge, signal: AbortSignal) {
+  await stateChangingAuthRequest(`/api/auth/${input.flow}/${input.step}`, {
+    method: "POST", signal,
+    headers: {
+      ...(input.flow === "verification" ? { Authorization: `Bearer ${input.token}` } : {}),
+      ...(input.body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: input.body ? JSON.stringify(input.body) : undefined,
+  }, input.step === "request" ? 202 : 204);
 }

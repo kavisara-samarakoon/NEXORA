@@ -23,6 +23,10 @@ public class CheapSharkWishlistPriceSnapshotProvider
     private final CheapSharkStoreDirectory cheapSharkStoreDirectory;
     private final WishlistPriceRefreshProperties properties;
     private final ExternalProviderRequestBudget requestBudget;
+    private CheapSharkWishlistLiveLookup live;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void useSharedLookup(CheapSharkWishlistLiveLookup live) { this.live = live; }
 
     public CheapSharkWishlistPriceSnapshotProvider(
             CheapSharkDealClient cheapSharkDealClient,
@@ -55,6 +59,11 @@ public class CheapSharkWishlistPriceSnapshotProvider
             return Optional.empty();
         }
 
+        if (live != null) {
+            return live.lookupPage(item.getTitle(), item.getStore(), item.getExternalGameId(),
+                    live.loadStoreLookup(), properties.getCheapshark().getPageSize());
+        }
+
         List<CheapSharkDealResponse> responses;
         try {
             responses = executeWithBudget(() -> cheapSharkDealClient.getDeals(
@@ -66,7 +75,7 @@ public class CheapSharkWishlistPriceSnapshotProvider
             LOGGER.warn(
                     "CheapShark wishlist price lookup failed for item {} ({})",
                     item.getId(),
-                    exception.getMessage()
+                    exception.getClass().getSimpleName()
             );
             return Optional.empty();
         }
@@ -87,7 +96,7 @@ public class CheapSharkWishlistPriceSnapshotProvider
                     executeWithBudget(cheapSharkDealClient::getStores));
         } catch (RuntimeException exception) {
             LOGGER.warn("CheapShark store lookup failed for wishlist item {} ({})",
-                    item.getId(), exception.getMessage());
+                    item.getId(), exception.getClass().getSimpleName());
             return Map.of();
         }
     }

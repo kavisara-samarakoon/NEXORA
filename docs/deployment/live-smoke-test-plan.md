@@ -57,9 +57,9 @@ profile dump. `/api/health` is a sanitized runtime/configuration summary. It
 does not prove PostgreSQL or provider liveness, mail delivery, Gemini
 availability, or frontend proxy correctness by itself. Check direct backend
 and frontend-proxy health separately, then use SQL, browser, and provider smoke
-checks for dependency evidence. The hosted PostgreSQL test requires exactly 12
-successful versioned migrations (Flyway V1–V12), latest successful migration
-version `12`, and zero failed migrations.
+checks for dependency evidence. The hosted PostgreSQL test requires exactly 15
+successful versioned migrations (Flyway V1–V15), latest successful migration
+version `15`, and zero failed migrations.
 
 ## Public API checks
 

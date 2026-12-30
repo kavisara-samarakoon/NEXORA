@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -38,6 +39,11 @@ public class DatabaseUserWishlistService implements UserWishlistService {
     private final TransactionOperations readOperations;
     private final TransactionOperations writeOperations;
     private final TransactionOperations isolatedInsertOperations;
+    private RefreshCoordinator coordinator;
+
+    @Autowired
+    void coordinate(RefreshCoordinator coordinator) { this.coordinator = coordinator; }
+
     private final ConcurrentHashMap<Long, ReentrantLock> userRefreshLocks = new ConcurrentHashMap<>();
 
     public DatabaseUserWishlistService(
@@ -303,9 +309,15 @@ public class DatabaseUserWishlistService implements UserWishlistService {
         }
 
         // Resolve provider store map once and perform HTTP calls outside database transactions.
-        Map<String, String> storeLookup = liveLookup.loadStoreLookup();
+        Map<String, String> storeLookup = null;
         List<LookupResult> lookupResults = new ArrayList<>(selection.batch().size());
         for (com.nexora.api.wishlist.persistence.WishlistItem candidate : selection.batch()) {
+            UUID owner = coordinator == null ? null : coordinator.claim(userId, candidate.getId(), false);
+            if (coordinator != null && owner == null) {
+                lookupResults.add(new LookupResult(candidate.getId(), Optional.empty(), null));
+                continue;
+            }
+            if (storeLookup == null) storeLookup = liveLookup.loadStoreLookup();
             Optional<CheapSharkWishlistLiveLookup.ObservedOffer> found = storeLookup.isEmpty()
                     ? Optional.empty()
                     : liveLookup.lookup(
@@ -314,7 +326,7 @@ public class DatabaseUserWishlistService implements UserWishlistService {
                             candidate.getExternalGameId(),
                             storeLookup
                     );
-            lookupResults.add(new LookupResult(candidate.getId(), found));
+            lookupResults.add(new LookupResult(candidate.getId(), found, owner));
         }
 
         return writeOperations.execute(status -> persistRefreshResults(
@@ -338,7 +350,7 @@ public class DatabaseUserWishlistService implements UserWishlistService {
         int observationsRecorded = 0;
         int targetEventsCreated = 0;
         int unavailable = ineligibleCount;
-        LocalDateTime checkedAt = LocalDateTime.now(ZoneOffset.UTC);
+
 
         for (LookupResult result : lookupResults) {
             Optional<com.nexora.api.wishlist.persistence.WishlistItem> loaded =
@@ -348,23 +360,25 @@ public class DatabaseUserWishlistService implements UserWishlistService {
             }
             scanned++;
             com.nexora.api.wishlist.persistence.WishlistItem item = loaded.get();
-            item.markChecked(checkedAt);
+            boolean usable = result.offer().filter(offer ->
+                    WishlistRefreshSupport.canApplyOffer(item.getExternalGameId(), offer)
+                    && WishlistRefreshSupport.isUsdEligible(WishlistPriceParser.establishStoredCurrency(
+                            item.getCurrentPrice(), item.getTargetPrice(), item.getCurrency()))
+                    && (item.getLastCheckedAt() == null || !offer.observedAt().isBefore(
+                            item.getLastCheckedAt().toInstant(ZoneOffset.UTC)))).isPresent();
+            if (coordinator != null && !coordinator.complete(item.getId(), result.owner(), usable)) {
+                unavailable++;
+                continue;
+            }
 
-            if (result.offer().isEmpty()) {
+            if (!usable) {
                 wishlistItemRepository.saveAndFlush(item);
                 unavailable++;
                 continue;
             }
 
             CheapSharkWishlistLiveLookup.ObservedOffer offer = result.offer().get();
-            if (!WishlistRefreshSupport.canApplyOffer(item.getExternalGameId(), offer)
-                    || !WishlistRefreshSupport.isUsdEligible(
-                    WishlistPriceParser.establishStoredCurrency(
-                            item.getCurrentPrice(), item.getTargetPrice(), item.getCurrency()))) {
-                wishlistItemRepository.saveAndFlush(item);
-                unavailable++;
-                continue;
-            }
+            item.markChecked(LocalDateTime.ofInstant(offer.observedAt(), ZoneOffset.UTC));
 
             matched++;
             boolean previouslyReached = WishlistRefreshSupport.isVerifiedProviderSource(item.getPriceSource())
@@ -426,6 +440,6 @@ public class DatabaseUserWishlistService implements UserWishlistService {
 
     private record LookupResult(
             long itemId,
-            Optional<CheapSharkWishlistLiveLookup.ObservedOffer> offer) {
+            Optional<CheapSharkWishlistLiveLookup.ObservedOffer> offer, UUID owner) {
     }
 }

@@ -4383,7 +4383,7 @@ async function notificationPreferencesHarness(consumer = "SettingsCenter", { bef
   const pendingLoads = [];
   const loadCallbacks = [];
   const mocks = {
-    ...hooks, ...h.auth, ...h.preferences, React: react, pendingLoads, loadCallbacks,
+    ...hooks, ...h.auth, ...h.preferences, React: react, pendingLoads, loadCallbacks, DeliveryNotice: "DeliveryNotice",
     ...(beforeAuthRecoveryDecision ? {
       withNotificationPreferenceAuthRetry: (token, request, operation) => h.auth.withAuthSessionRetry(
         token, request, error => {
@@ -7389,7 +7389,7 @@ test("Batch 02 security rejects ambiguous current sessions and oversize history"
     const path = "/api/me/security";
     const session = { sessionId: "01932408-2b30-44c5-a08b-0178e371cc70", current: true,
       issuedAt: "2026-12-12T10:00:00Z", expiresAt: "2026-12-19T10:00:00Z" };
-    const account = { username: "owner", activeSessions: 1, sessions: [session], events: [] };
+    const account = { username: "owner", emailVerified: false, activeSessions: 1, sessions: [session], events: [] };
     h.respond(path, account);
     assert.deepEqual(await h.authApi.getAccountSecurity("owner-token"), account);
     for (const malformed of [
@@ -7418,5 +7418,32 @@ test("Batch 02 a password change clears the original session and rejects stale o
     await assert.rejects(h.auth.changeAccountPassword(revision, "old-password", "new-password"),
       h.auth.isAuthSessionInvalidatedError);
     assert.equal(h.calls.filter(call => call.path === path).length, 1);
+  } finally { h.restore(); }
+});
+
+test("Batch 03 availability fails closed and verification sends only its code in the protected body", async () => {
+  const h = await sentinelChatHarness();
+  try {
+    const signal = new AbortController().signal;
+    const path = "/api/auth/capabilities";
+    h.respond(path, { verification: "true", recovery: true, alertEmail: false, scheduledRefresh: false });
+    assert.equal(await h.authApi.getCapabilities(signal), null);
+    const flags = { verification: false, recovery: false, alertEmail: false, scheduledRefresh: false };
+    h.respond(path, flags);
+    assert.deepEqual(await h.authApi.getCapabilities(signal), flags);
+    const confirmation = "/api/auth/verification/confirm";
+    const code = "x".repeat(43);
+    h.respond(confirmation, null, 204);
+    await h.authApi.submitChallenge({ flow: "verification", step: "confirm",
+      token: "owner-token", body: { code } }, signal);
+    const call = h.calls.find(entry => entry.path === confirmation);
+    assert.equal(call.token, "Bearer owner-token");
+    assert.deepEqual(call.body, { code });
+    assert.equal(call.method, "POST");
+    assert.ok(h.calls.some(entry => entry.path === "/api/auth/csrf"));
+    assert.ok(h.calls.every(entry => !entry.path.includes(code)));
+    h.respond(confirmation, {}, 200);
+    await assert.rejects(h.authApi.submitChallenge({ flow: "verification", step: "confirm",
+      token: "owner-token", body: { code } }, signal), error => error.details.code === "invalid_response");
   } finally { h.restore(); }
 });

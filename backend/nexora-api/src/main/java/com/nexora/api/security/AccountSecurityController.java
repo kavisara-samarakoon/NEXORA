@@ -67,7 +67,7 @@ public class AccountSecurityController {
             var recent = activity.recentFor(userId).stream()
                     .map(event -> new Event(event.getEventType(), event.getOccurredAt().toInstant(ZoneOffset.UTC)))
                     .toList();
-            return new Overview(account.getUsername(), sessions.countActive(userId, now), list, recent);
+            return new Overview(account.getUsername(), account.emailVerified(), sessions.countActive(userId, now), list, recent);
         });
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(overview);
     }
@@ -95,7 +95,7 @@ public class AccountSecurityController {
                 .orElseThrow(() -> new AuthenticationFailedException("Session expired"));
     }
 
-    public record Overview(String username, long activeSessions, List<Session> sessions, List<Event> events) {}
+    public record Overview(String username, boolean emailVerified, long activeSessions, List<Session> sessions, List<Event> events) {}
     public record Session(UUID sessionId, boolean current, Instant issuedAt, Instant expiresAt) {}
     public record Revoke(@NotNull UUID sessionId) {}
     public record Event(AuthSecurityEventType type, Instant occurredAt) {}

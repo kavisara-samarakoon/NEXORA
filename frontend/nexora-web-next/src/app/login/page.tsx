@@ -2,6 +2,7 @@ import OrbitArt from "@/components/OrbitArt";
 import type { Metadata } from "next";
 import AccountBrand from "@/components/AccountBrand";
 import scene from "@/components/AccountScene.module.css";
+import AccountMail from "@/components/AccountMail";
 import LoginForm from "@/components/LoginForm";
 import { productReturnTo } from "@/lib/auth-form";
 import { createPageMetadata } from "@/lib/metadata";
@@ -29,6 +30,7 @@ export default async function LoginPage({ searchParams }: {
           <p className={scene.kicker}>Player access</p>
           <h2 id="login-title">Sign in to NEXORA</h2>
           <LoginForm returnTo={returnTo} />
+          <AccountMail flow="recovery" />
         </section>
       </main>
     </div>

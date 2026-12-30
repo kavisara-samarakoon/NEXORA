@@ -677,8 +677,10 @@ function WishlistAlertPanel({
                 <div className="wl-alert-history__lifecycle">
                   <span>Event persisted #{event.id}</span>
                   <span>
-                    {event.deliveryStatus && event.deliveryStatus !== "not-delivered"
-                      ? `Delivery: ${event.deliveryStatus}`
+                    {event.deliveryStatus === "delivered" ? "Email accepted by the mail provider"
+                      : event.deliveryStatus === "pending" ? "Email queued"
+                      : event.deliveryStatus === "processing" ? "Email handoff in progress"
+                      : event.deliveryStatus === "failed" ? "Email delivery unconfirmed"
                       : "Delivery: Not sent (persisted alert event only)"}
                   </span>
                 </div>
@@ -1361,7 +1363,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         `${summary.targetReachedEventsCreated} new alert event${summary.targetReachedEventsCreated === 1 ? "" : "s"}`,
       ];
       if (summary.unavailableItems > 0) {
-        parts.push(`${summary.unavailableItems} unavailable`);
+        parts.push(`${summary.unavailableItems} unavailable (previous prices retained)`);
       }
       if (summary.hasMore && summary.nextCursor) {
         parts.push("more items available in next batch");

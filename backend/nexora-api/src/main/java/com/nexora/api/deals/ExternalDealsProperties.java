@@ -65,7 +65,7 @@ public class ExternalDealsProperties {
     }
 
     public Duration timeout() {
-        return Duration.ofSeconds(Math.max(1, timeoutSeconds));
+        return Duration.ofSeconds(Math.max(1, Math.min(10, timeoutSeconds)));
     }
 
     public static class CheapShark {

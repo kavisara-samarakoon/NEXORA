@@ -7,6 +7,7 @@ import {
   readAuthSessionRevision,
   readAuthToken,
 } from "@/lib/auth-client";
+import { DeliveryNotice } from "./AccountMail";
 import RequestIdSupportText from "@/components/RequestIdSupportText";
 import UxStatePanel, { UxSkeleton } from "@/components/UxStatePanel";
 import {
@@ -43,12 +44,12 @@ const notificationPreferenceFields = [
   {
     key: "emailEnabled",
     label: "Email alerts",
-    description: "Opt in to the future configured email channel.",
+    description: "Save your preference for target alert emails.",
   },
   {
     key: "inAppEnabled",
-    label: "In-app / log alerts",
-    description: "Keep local product-side notification signals enabled.",
+    label: "In-app alerts",
+    description: "Save your preference for in-app notifications.",
   },
   {
     key: "targetReachedEnabled",
@@ -310,8 +311,7 @@ export default function NotificationPreferencesPanel({
           </div>
 
           <p className="wl-notification-preferences__notice">
-            These controls save notification intent only. Email delivery is unavailable
-            until local SMTP and a recipient workflow are configured; durable retries are not implemented.
+            <DeliveryNotice />
           </p>
 
           <div className="wl-notification-preferences__actions">

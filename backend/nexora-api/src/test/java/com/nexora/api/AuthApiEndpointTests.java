@@ -460,6 +460,41 @@ class AuthApiEndpointTests {
                 .andExpect(jsonPath("$.service").value("NEXORA API"));
     }
 
+    @Test
+    void operationalFeaturesAreOffAndLifecycleRoutesFailClosed() throws Exception {
+        mockMvc.perform(get("/api/auth/capabilities")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.alertEmail").value(false))
+                .andExpect(jsonPath("$.verification").value(false))
+                .andExpect(jsonPath("$.recovery").value(false))
+                .andExpect(jsonPath("$.scheduledRefresh").value(false));
+        mockMvc.perform(get("/api/health/ready")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("READY"));
+        var csrf = csrfContext();
+        var owner = uniqueUser();
+        var token = bearer(register(owner));
+        String path = "/api/auth/recovery/request";
+        String body = objectMapper.writeValueAsString(java.util.Map.of("email", owner.email()));
+        expectTrustedCsrfFailure(postWithoutCsrfHeader(path, csrf)
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+        for (String address : List.of(owner.email(), uniqueUser().email())) {
+            var response = mockMvc.perform(authPost(path, csrf).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(java.util.Map.of("email", address))))
+                    .andExpect(status().isServiceUnavailable()).andReturn();
+            assertTrue(response.getResponse().getContentAsString().isEmpty());
+        }
+        mockMvc.perform(authPost("/api/auth/verification/request", csrf))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(authPost("/api/auth/verification/request", csrf).header("Authorization", token))
+                .andExpect(status().isServiceUnavailable());
+        mockMvc.perform(get("/api/me/security").header("Authorization", token))
+                .andExpect(jsonPath("$.emailVerified").value(false));
+        var response = mockMvc.perform(authPost("/api/auth/recovery/confirm", csrf)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(
+                                java.util.Map.of("code", "x".repeat(43), "newPassword", "example-password"))))
+                .andExpect(status().isServiceUnavailable()).andReturn();
+        assertTrue(response.getResponse().getContentAsString().isEmpty());
+    }
+
     private String bearer(MvcResult response) throws Exception {
         return "Bearer " + objectMapper.readTree(response.getResponse().getContentAsString()).path("token").stringValue();
     }

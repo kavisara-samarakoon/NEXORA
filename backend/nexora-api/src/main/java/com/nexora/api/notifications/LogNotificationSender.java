@@ -10,14 +10,6 @@ public class LogNotificationSender implements NotificationSender {
 
     @Override
     public void send(AlertNotificationRequest request) {
-        LOGGER.info(
-                "NEXORA alert notification prepared: userId={}, item={}, store={}, "
-                        + "currentPrice={}, targetPrice={}",
-                request.userId(),
-                request.itemTitle(),
-                request.store(),
-                request.currentPrice(),
-                request.targetPrice()
-        );
+        LOGGER.info("Notification preview only, no external handoff");
     }
 }

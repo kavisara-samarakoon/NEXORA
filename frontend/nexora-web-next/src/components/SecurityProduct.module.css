@@ -106,3 +106,5 @@
   .filter { gap: 12px; }
   .dialog form { grid-template-columns: minmax(0, 1fr); }
 }
+
+.dialog label > input { display: block; margin-top: 8px; width: 100%; min-width: 0; }

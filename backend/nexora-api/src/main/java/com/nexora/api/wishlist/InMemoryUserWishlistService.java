@@ -379,7 +379,8 @@ public class InMemoryUserWishlistService implements UserWishlistService {
                 items.put(current.id(), new StoredWishlistItem(userId, current, true, checkedAt));
             }
 
-            if (wishlistPriceHistoryService.recordSnapshot(userId, nextItem, REFRESH_SOURCE)) {
+            if (wishlistPriceHistoryService.recordSnapshot(userId, nextItem, REFRESH_SOURCE,
+                    LocalDateTime.ofInstant(offer.observedAt(), ZoneOffset.UTC))) {
                 observationsRecorded++;
             }
 

@@ -1,6 +1,7 @@
 package com.nexora.api.notifications;
 
 import com.nexora.api.users.UserAccountStore;
+import com.nexora.api.config.OperationalPolicy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,8 +31,14 @@ public class NotificationSenderConfiguration {
             havingValue = "email"
     )
     @ConditionalOnMissingBean(MailGateway.class)
-    MailGateway springMailGateway(ObjectProvider<JavaMailSender> mailSenderProvider) {
-        return new SpringMailGateway(mailSenderProvider);
+    MailGateway springMailGateway(ObjectProvider<JavaMailSender> mailSenderProvider,
+                                  ObjectProvider<OperationalPolicy> policies) {
+        var gateway = new SpringMailGateway(mailSenderProvider);
+        return (to, from, subject, body) -> {
+            var policy = policies.getObject();
+            if (!policy.alerts() && !policy.lifecycle()) throw new IllegalStateException("Mail disabled");
+            gateway.send(to, from, subject, body);
+        };
     }
 
     @Bean
@@ -41,10 +48,14 @@ public class NotificationSenderConfiguration {
             havingValue = "email"
     )
     @ConditionalOnMissingBean(NotificationSender.class)
-    NotificationSender emailNotificationSender(
+    EmailNotificationSender emailNotificationSender(
             UserAccountStore userAccountStore,
             MailGateway mailGateway,
-            NotificationProperties properties) {
-        return new EmailNotificationSender(userAccountStore, mailGateway, properties);
+            NotificationProperties properties,
+            ObjectProvider<OperationalPolicy> policies) {
+        return new EmailNotificationSender(userAccountStore, (to, from, subject, body) -> {
+            if (!policies.getObject().alerts()) throw new IllegalStateException("Alert mail disabled");
+            mailGateway.send(to, from, subject, body);
+        }, properties);
     }
 }

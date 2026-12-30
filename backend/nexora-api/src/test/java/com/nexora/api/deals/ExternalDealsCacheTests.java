@@ -37,9 +37,12 @@ class ExternalDealsCacheTests {
         MutableClock clock = new MutableClock();
         ExternalDealsCache cache = cache(clock, 2, 5);
         ExternalDealsCacheKey key = key("expired");
-        cache.putDeals(key, List.of(response("Expired result")));
+        Instant observed = cache.putDeals(key, List.of(response("Expired result")));
+        assertEquals(observed, cache.freshPage(key).fetchedAt());
 
         clock.advance(Duration.ofSeconds(6));
+        // Wishlist must reject this quote without consuming the discovery stale fallback.
+        assertNull(cache.freshPage(key));
         ExternalDealsCacheEntry<List<CheapSharkDealResponse>> expired = cache.getDeals(key);
 
         assertNotNull(expired);

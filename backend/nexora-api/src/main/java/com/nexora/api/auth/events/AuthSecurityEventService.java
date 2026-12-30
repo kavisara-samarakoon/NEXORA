@@ -27,6 +27,10 @@ public class AuthSecurityEventService {
         this.clock = clock;
     }
 
+    public void recordEmailVerified(long userId) {
+        record(AuthSecurityEventType.EMAIL_VERIFIED, AuthSecurityEventOutcome.SUCCESS, userId, null);
+    }
+
     public void recordPasswordChanged(long userId) {
         record(AuthSecurityEventType.PASSWORD_CHANGED, AuthSecurityEventOutcome.SUCCESS, userId, null);
     }

@@ -8,12 +8,18 @@ import sys
 
 DEFAULT_CONTRACT = Path("docs/api/openapi.yaml")
 EXPECTED_INFO_VERSION = "0.38.0"
-EXPECTED_PATH_COUNT = 29
-EXPECTED_OPERATION_COUNT = 32
+EXPECTED_PATH_COUNT = 35
+EXPECTED_OPERATION_COUNT = 38
 
 EXPECTED_PATHS = {
     "/api",
     "/api/health",
+    "/api/health/ready",
+    "/api/auth/capabilities",
+    "/api/auth/recovery/request",
+    "/api/auth/recovery/confirm",
+    "/api/auth/verification/request",
+    "/api/auth/verification/confirm",
     "/api/deals",
     "/api/deals/external",
     "/api/deals/live",
@@ -46,6 +52,12 @@ EXPECTED_PATHS = {
 EXPECTED_OPERATION_IDS = {
     "getApiWelcome",
     "getRuntimeHealth",
+    "getReadiness",
+    "getAccountCapabilities",
+    "requestPasswordRecovery",
+    "confirmPasswordRecovery",
+    "requestEmailVerification",
+    "confirmEmailVerification",
     "listDeals",
     "listExternalDeals",
     "listLiveDealsCatalog",

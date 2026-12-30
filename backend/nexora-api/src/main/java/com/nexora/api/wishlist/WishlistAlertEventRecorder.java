@@ -1,6 +1,9 @@
 package com.nexora.api.wishlist;
 
 import com.nexora.api.notifications.AlertNotificationRequest;
+import com.nexora.api.notifications.DeliveryQueue;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import com.nexora.api.notifications.NotificationDispatcher;
 import com.nexora.api.notifications.preferences.NotificationPreferenceResponse;
 import com.nexora.api.notifications.preferences.UserNotificationPreferenceService;
@@ -23,15 +26,27 @@ public class WishlistAlertEventRecorder {
     private final NotificationDispatcher notificationDispatcher;
     private final UserNotificationPreferenceService notificationPreferenceService;
 
-    public WishlistAlertEventRecorder(
+    private final DeliveryQueue deliveries;
+
+    @Autowired
+    public WishlistAlertEventRecorder(WishlistAlertEventRepository repository, DeliveryQueue deliveries) {
+        this.wishlistAlertEventRepository = repository;
+        this.deliveries = deliveries;
+        this.notificationDispatcher = null;
+        this.notificationPreferenceService = null;
+    }
+
+    WishlistAlertEventRecorder(
             WishlistAlertEventRepository wishlistAlertEventRepository,
             NotificationDispatcher notificationDispatcher,
             UserNotificationPreferenceService notificationPreferenceService) {
+        this.deliveries = null;
         this.wishlistAlertEventRepository = wishlistAlertEventRepository;
         this.notificationDispatcher = notificationDispatcher;
         this.notificationPreferenceService = notificationPreferenceService;
     }
 
+    @Transactional
     public boolean recordTargetReachedEvent(
             long userId,
             WishlistItem item,
@@ -39,6 +54,7 @@ public class WishlistAlertEventRecorder {
         return recordTargetReachedEvent(userId, item, evaluation, null);
     }
 
+    @Transactional
     public boolean recordTargetReachedEvent(
             long userId,
             WishlistItem item,
@@ -75,6 +91,11 @@ public class WishlistAlertEventRecorder {
                 ));
 
         if (!verified) {
+            return true;
+        }
+
+        if (deliveries != null) {
+            deliveries.enqueue(savedEvent);
             return true;
         }
 

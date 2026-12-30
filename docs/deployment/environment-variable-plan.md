@@ -191,6 +191,26 @@ credential uses `<set-in-hosting-provider>` and remains backend-only. Provider
 selection and sender identity must be reviewed through existing application
 configuration without adding undocumented environment names.
 
+### Optional operational controls
+
+Keep all switches off during qualification unless an isolated test explicitly requires them.
+Only the backend receives these settings. Never use real recipient addresses during development.
+
+| Setting | Default and effect |
+|---|---|
+| `NEXORA_NOTIFICATIONS_ENABLED`, `NEXORA_NOTIFICATIONS_PROVIDER`, `NEXORA_NOTIFICATIONS_EMAIL_FROM` | Disabled with log provider. Hosted mail requires explicit enablement, `email`, a reviewed sender and authenticated Spring SMTP with verified STARTTLS. |
+| `NEXORA_MAIL_QUALIFIED` | False. Set only after independent security and provider sign-off. |
+| `NEXORA_ACCOUNT_MAIL_ENABLED`, `NEXORA_DELIVERY_ENABLED` | Both false. Verification and recovery are separate from verified target alert email. |
+| `NEXORA_DELIVERY_DELAY_MS`, `NEXORA_DELIVERY_MAX_ATTEMPTS`, `NEXORA_WORKER_BATCH_SIZE` | 30000 ms, 3 attempts and 5 items. Only confirmed connection failures are retried. Review uncertain handoffs before any manual action. |
+| `NEXORA_SCHEDULED_REFRESH_ENABLED`, `NEXORA_SCHEDULED_REFRESH_PROVIDER` | False and stored. Scheduling requires an approved `cheapshark` provider and store matching. `NEXORA_SCHEDULED_REFRESH_DELAY_MS` defaults to 3600000. |
+| `NEXORA_CLEANUP_ENABLED`, `NEXORA_RETENTION_DAYS` | False and 90 days. Establish retention policy and holds before enabling. Security-event deletion uses the separate `NEXORA_AUTH_SECURITY_EVENTS_CLEANUP_ENABLED` switch. |
+| `NEXORA_DB_POOL_SIZE` | 8 per instance. Check total connections against the database budget. |
+
+Check `GET /api/health/ready` for traffic and V15 database readiness. Check
+`GET /api/auth/capabilities` for the enabled flags. Neither proves provider delivery.
+An SMTP acceptance does not establish inbox receipt. Recovery and verification codes
+are entered directly into the product and must never appear in URLs or telemetry.
+
 ## Local versus hosted-demo differences
 
 | Area | Local development | Hosted demo target |
@@ -235,8 +255,8 @@ existing Flyway migrations may initialize schema and seed data; therefore the
 database must be disposable. The test is skipped during ordinary backend tests
 unless the opt-in flag is true.
 
-The current schema is Flyway V1–V12. The hosted test requires exactly 12
-successful versioned migrations, latest successful migration version `12`, and
+The current schema is Flyway V1–V15. The hosted test requires exactly 15
+successful versioned migrations, latest successful migration version `15`, and
 zero failed migrations.
 Neither this test nor `/api/health` proves persistence across backend restart;
 Wishlist and notification preferences need separate pending v0.92 checks.

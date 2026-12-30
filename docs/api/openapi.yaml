@@ -57,6 +57,206 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/health/ready:
+    get:
+      operationId: getReadiness
+      tags: [Health]
+      summary: Check traffic readiness and required database schema in persistent profiles
+      responses:
+        "200":
+          description: Ready to accept requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [READY]}
+        "503":
+          description: Application or database unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [UNAVAILABLE]}
+
+  /api/auth/capabilities:
+    get:
+      operationId: getAccountCapabilities
+      tags: [Authentication]
+      summary: Enabled features only, without secrets or any guarantee of delivery
+      responses:
+        "200":
+          description: Public feature availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verification, recovery, alertEmail, scheduledRefresh]
+                properties:
+                  verification: {type: boolean}
+                  recovery: {type: boolean}
+                  alertEmail: {type: boolean}
+                  scheduledRefresh: {type: boolean}
+
+  /api/auth/recovery/request:
+    post:
+      operationId: requestPasswordRecovery
+      tags: [Authentication]
+      summary: Request an account code with the same response for every valid email address
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  writeOnly: true
+                  format: email
+                  maxLength: 320
+      responses:
+        "202":
+          description: Request acknowledged without confirming eligibility or delivery
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/recovery/confirm:
+    post:
+      operationId: confirmPasswordRecovery
+      tags: [Authentication]
+      summary: Consume the recovery code and revoke all sessions for the account
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, newPassword]
+              properties:
+                code:
+                  type: string
+                  writeOnly: true
+                  minLength: 43
+                  maxLength: 43
+                newPassword:
+                  type: string
+                  writeOnly: true
+                  format: password
+                  minLength: 8
+                  maxLength: 72
+                  description: Maximum 72 UTF-8 bytes
+      responses:
+        "204":
+          description: Code consumed successfully
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/verification/request:
+    post:
+      operationId: requestEmailVerification
+      tags: [Authentication]
+      summary: Request verification for the authenticated account
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      responses:
+        "202":
+          description: Request acknowledged without confirming eligibility or delivery
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/verification/confirm:
+    post:
+      operationId: confirmEmailVerification
+      tags: [Authentication]
+      summary: Verify the authenticated account using its single-use email code
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  writeOnly: true
+                  minLength: 43
+                  maxLength: 43
+      responses:
+        "204":
+          description: Code consumed successfully
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
   /api/deals:
     get:
       operationId: listDeals
@@ -796,10 +996,12 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [username, activeSessions, sessions, events]
+                required: [username, emailVerified, activeSessions, sessions, events]
                 properties:
                   username:
                     type: string
+                  emailVerified:
+                    type: boolean
                   activeSessions:
                     type: integer
                     minimum: 0
@@ -832,7 +1034,7 @@ paths:
                       properties:
                         type:
                           type: string
-                          enum: [REGISTER_SUCCESS, LOGIN_SUCCESS, REFRESH_SUCCESS, PASSWORD_CHANGED, SESSION_REVOKED]
+                          enum: [REGISTER_SUCCESS, LOGIN_SUCCESS, REFRESH_SUCCESS, PASSWORD_CHANGED, SESSION_REVOKED, EMAIL_VERIFIED]
                         occurredAt:
                           type: string
                           format: date-time
@@ -1782,6 +1984,8 @@ components:
           type: string
         deliveryStatus:
           type: string
+          enum: [not-delivered, pending, processing, delivered, failed]
+          description: Delivered records SMTP acceptance only. Failed includes unconfirmed handoffs.
         observationSource:
           type: [string, "null"]
         createdAt:
