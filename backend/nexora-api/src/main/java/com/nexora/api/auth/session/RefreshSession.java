@@ -9,6 +9,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 @Entity
 @Table(
@@ -24,6 +25,13 @@ public class RefreshSession {
 
     @Column(name = "user_id", nullable = false)
     private Long userId;
+
+    @Column(name = "family_id", nullable = false, updatable = false)
+    private UUID familyId;
+
+    public UUID getFamilyId() {
+        return familyId;
+    }
 
     @Column(name = "token_hash", nullable = false, length = 128)
     private String tokenHash;
@@ -54,7 +62,8 @@ public class RefreshSession {
             String tokenHash,
             LocalDateTime issuedAt,
             LocalDateTime expiresAt,
-            Long rotatedFromId) {
+            Long rotatedFromId, UUID familyId) {
+        this.familyId = familyId;
         this.userId = userId;
         this.tokenHash = tokenHash;
         this.issuedAt = issuedAt;

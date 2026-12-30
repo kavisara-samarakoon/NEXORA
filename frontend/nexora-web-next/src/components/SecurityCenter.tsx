@@ -1,186 +1,288 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getAccountSecurity, normalizeAuthError, revokeSession, type AccountSecurity, type AccountSession } from "@/lib/auth";
 import {
-  securityTimeline,
-  type ProtectionIcon,
-  type ProtectionItem,
-  type TimelineEvent,
-} from "@/data/security";
-import UxStatePanel from "@/components/UxStatePanel";
-import type { SecurityStatusResult } from "@/lib/api";
+  AUTH_STATE_EVENT, changeAccountPassword, clearAuthToken, ensureAuthToken, isAuthSessionInvalidatedError,
+  logout, readAuthSessionRevision, readAuthToken, withAuthSessionRetry,
+} from "@/lib/auth-client";
+import AccountMail from "./AccountMail";
+import AuthPasswordField from "./AuthPasswordField";
+import { authFieldError } from "@/lib/auth-form";
+import AccountIcon from "./AccountIcon";
+import OrbitArt from "./OrbitArt";
+import RequestIdSupportText from "./RequestIdSupportText";
+import scene from "./AccountScene.module.css";
+import styles from "./SecurityProduct.module.css";
 
-function ProtectionIconGraphic({ icon }: { icon: ProtectionIcon }) {
-  if (icon === "key") return "🔑";
-  if (icon === "lock") return "🔐";
-  if (icon === "tls") return "🔒";
-  if (icon === "device") return "💻";
-  if (icon === "eye") return "👁️";
-  if (icon === "bolt") return "⚡";
-  if (icon === "redirect") return "↗️";
-  return "🌐";
-}
+const labels = {
+  EMAIL_VERIFIED: "Email verified",
+  PASSWORD_CHANGED: "Password changed",
+  SESSION_REVOKED: "Session revoked",
+  REGISTER_SUCCESS: "Account created",
+  LOGIN_SUCCESS: "Signed in",
+  REFRESH_SUCCESS: "Session renewed",
+} as const;
 
-function TimelineIcon({ icon }: { icon: TimelineEvent["icon"] }) {
-  if (icon === "check") return "✅";
-  if (icon === "warning") return "⚠️";
-  if (icon === "key") return "🔑";
-  if (icon === "lock") return "🔐";
-  return "📧";
-}
+type State =
+  | { status: "loading" | "guest" }
+  | { status: "ready"; account: AccountSecurity }
+  | { status: "error"; message: string; requestId: string | null };
 
-function ProtectionSection({
-  badge,
-  id,
-  items,
-  planned = false,
-  title,
-}: {
-  badge: string;
-  id: string;
-  items: readonly ProtectionItem[];
-  planned?: boolean;
-  title: string;
+type Action = "password" | "logout" | AccountSession;
+
+function ActionDialog({ action, onClose, onConfirm }: {
+  action: Action;
+  onClose: () => void;
+  onConfirm: (current: string, next: string) => Promise<void>;
 }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ message: string; requestId: string | null } | null>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const title = action === "password" ? "Change password" : action === "logout" ? "Sign out here" : "Revoke session";
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    const current = String(data.get("current") ?? "");
+    const next = String(data.get("next") ?? "");
+    if (action === "password") {
+      const message = authFieldError("password", current, "login")
+        || authFieldError("password", next, "register")
+        || (next === current ? "Choose a different new password." : "");
+      if (message) return setError({ message, requestId: null });
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm(current, next);
+    } catch (failure) {
+      if (isAuthSessionInvalidatedError(failure)) return;
+      const details = normalizeAuthError(failure);
+      if (details.status === 401) clearAuthToken();
+      else setError({ ...details, message: action === "password" && details.status === 400
+        ? "Check your current password and choose a different new password." : details.message });
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
-    <section className="sc-section" aria-labelledby={id}>
-      <div className="sc-section__heading">
-        <span className={planned ? "sc-section__icon sc-section__icon--planned" : "sc-section__icon"} aria-hidden="true">
-          {planned ? "🌐" : "🔐"}
-        </span>
-        <div><span>{planned ? "Network perimeter" : "Identity perimeter"}</span><h2 id={id}>{title}</h2></div>
-        <span className={planned ? "sc-section__badge sc-section__badge--planned" : "sc-section__badge"}>{badge}</span>
-      </div>
-      <div className="sc-protection-grid">
-        {items.length === 0 ? <UxStatePanel title="No capabilities listed" tone="empty"
-          description="This feed has no capability entries for this section. It does not indicate your account’s protection status." /> : null}
-        {items.map((item) => (
-          <article className={planned ? "sc-protection-card sc-protection-card--planned" : "sc-protection-card"} key={item.id}>
-            <span className={planned ? "sc-protection-card__icon sc-protection-card__icon--planned" : "sc-protection-card__icon"} aria-hidden="true">
-              <ProtectionIconGraphic icon={item.icon} />
-            </span>
-            <div className="sc-protection-card__copy">
-              <div><h3>{item.label}</h3><span className={`sc-protection-card__status sc-protection-card__status--${item.statusType}`}>{planned ? "Planned" : "Preview"}</span></div>
-              <p>{planned
-                ? "Capability preview — not connected to live network protection."
-                : "Static capability preview — not connected to account telemetry."}</p>
-            </div>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function SecurityTimeline() {
-  return (
-    <section className="sc-section" aria-labelledby="security-timeline-title">
-      <div className="sc-section__heading">
-        <span className="sc-section__icon sc-section__icon--blue" aria-hidden="true">
-          📍
-        </span>
-        <div><span>Static sample</span><h2 id="security-timeline-title">Security Activity Preview</h2></div>
-        <span className="sc-section__live"><span aria-hidden="true" /> Demo</span>
-      </div>
-      <div className="sc-timeline">
-        {securityTimeline.map((event) => (
-          <article className="sc-timeline__event" key={event.id}>
-            <div className="sc-timeline__rail"><span className={`sc-timeline__dot sc-timeline__dot--${event.type}`} /></div>
-            <span className={`sc-timeline__icon sc-timeline__icon--${event.type}`} aria-hidden="true"><TimelineIcon icon={event.icon} /></span>
-            <div className="sc-timeline__copy"><div><h3>{event.title}</h3><span>{event.time}</span></div><p>{event.detail}</p></div>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function SecurityOperations({
-  source,
-}: {
-  source: SecurityStatusResult["source"];
-}) {
-  const isApiSource = source === "api";
-  const operations = [
-    { label: "Auth layout", value: "Static capability preview", badge: "Demo", tone: "green", icon: "lock" },
-    { label: "API protection", value: "Not connected", badge: "Planned", tone: "orange", icon: "shield" },
-    { label: "Preview source", value: isApiSource ? "Local sample API payload" : "Bundled static sample", badge: "Preview", tone: "blue", icon: "chart" },
-    { label: "Incident response", value: "Not connected", badge: "Planned", tone: "purple", icon: "alert" },
-  ] as const;
-
-  return (
-    <aside className="sc-operations" aria-labelledby="security-operations-title">
-      <div className="sc-operations__header">
-        <span className="sc-operations__header-icon" aria-hidden="true">📡</span>
-        <div><span>Capability preview</span><h2 id="security-operations-title">Security Demo Status</h2></div>
-        <span className="sc-operations__live sc-operations__live--demo"><span aria-hidden="true" /> Demo</span>
-      </div>
-      <div className="sc-operations__items">
-        {operations.map((item) => (
-          <div className="sc-operations__item" key={item.label}>
-            <span className={`sc-operations__item-icon sc-operations__item-icon--${item.tone}`} aria-hidden="true">
-              {item.icon === "lock" && "🔐"}
-              {item.icon === "shield" && "🔒"}
-              {item.icon === "chart" && "📊"}
-              {item.icon === "alert" && "🚨"}
-            </span>
-            <span className="sc-operations__item-copy"><strong>{item.label}</strong><small>{item.value}</small></span>
-            <span className={`sc-operations__badge sc-operations__badge--${item.tone}`}>{item.badge}</span>
-          </div>
-        ))}
-      </div>
-      <div className="sc-score">
-        <div className="sc-score__heading"><span>Interface summary</span><strong>Demo</strong></div>
-        <div className="sc-score__ring">
-          <svg viewBox="0 0 120 120" aria-hidden="true">
-            <defs><linearGradient id="security-score-gradient" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#58F5A5" /><stop offset="100%" stopColor="#00D4FF" /></linearGradient></defs>
-            <circle cx="60" cy="60" r="50" className="sc-score__track" />
-          </svg>
-          <div><strong>Demo</strong><span>Preview</span></div>
+    <dialog ref={ref} className={styles.dialog} aria-labelledby="action-title"
+      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+      <form method="post" onSubmit={submit} aria-busy={busy}>
+        <h2 id="action-title">{title}</h2>
+        {action === "password" ? <>
+          <p>Changing your password signs you out of every session, including this one.</p>
+          <AuthPasswordField mode="login" name="current" label="Current password" />
+          <AuthPasswordField mode="register" name="next" label="New password" />
+        </> : <p>{action === "logout" ? "End your current session on this browser?"
+          : `End access for the session last issued ${new Date(action.issuedAt).toLocaleString()}? You will stay signed in here.`}</p>}
+        {error && <div role="alert">{error.message}<RequestIdSupportText requestId={error.requestId} /></div>}
+        <div className={scene.actions}>
+          <button className={scene.control} type="button" disabled={busy} onClick={onClose}>Cancel</button>
+          <button className={scene.primary} type="submit" disabled={busy}>{busy ? "Working…" : title}</button>
         </div>
-        <div className="sc-score__legend"><span><i /> Identity layout</span><span><i /> Network plan</span><span><i /> Sample signal</span></div>
-      </div>
-    </aside>
+      </form>
+    </dialog>
   );
 }
 
-export default function SecurityCenter({ securityStatus, source }: SecurityStatusResult) {
-  const {
-    accountProtection,
-    networkProtection,
-  } = securityStatus;
-
+function Activity({ account, choose }: { account: AccountSecurity; choose: (action: Action) => void }) {
+  const [signInsOnly, setSignInsOnly] = useState(false);
+  const events = account.events.filter(event => !signInsOnly || event.type === "LOGIN_SUCCESS");
+  const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   return (
     <>
-      <section className="sc-hero" aria-labelledby="security-title">
-        <div className="sc-hero__orb sc-hero__orb--green" />
-        <div className="sc-hero__orb sc-hero__orb--blue" />
-        <div className="sc-hero__scanlines" />
-        <div className="sc-hero__content">
-          <div className="sc-hero__copy">
-            <div className="sc-hero__tag"><span aria-hidden="true" /> Security interface preview</div>
-            <h1 id="security-title"><span className="page-title-emoji" aria-hidden="true">🛡️</span><span>Security Capability Preview</span></h1>
-            <p>Review the connected authentication foundation alongside static examples of planned account, API, and network controls.</p>
-          </div>
-          <div className="sc-hero__stats" aria-label="Static security preview summary">
-            <div><strong>Demo</strong><span>Demo score</span></div>
-            <div><strong>Sample</strong><span>Session preview</span></div>
-            <div><strong>Planned</strong><span>Capability preview</span></div>
-            <div><strong>Static</strong><span>Example account signal</span></div>
-          </div>
-        </div>
-      </section>
-
-      <div className="sc-disclaimer">
-        <span aria-hidden="true">ℹ️</span>
-        <p><strong>Authentication foundation connected; telemetry not connected</strong> — Basic account registration, login, and access-token identity exist. Scores, sessions, activity entries, protection states, and operational panels on this page are static preview labels, not account facts, live monitoring, or production guarantees.</p>
+      <div className={styles.summary}>
+        <div><small>Signed in as</small><strong>@{account.username}</strong></div>
+        <div><small>Active refresh sessions</small><strong>{account.activeSessions}</strong></div>
       </div>
-
-      <div className="sc-layout">
-        <div className="sc-content">
-          <ProtectionSection badge="Static preview" id="account-protection-title" items={accountProtection} title="Account Capability Preview" />
-          <ProtectionSection badge="Roadmap" id="network-protection-title" items={networkProtection} planned title="API & Network Protection" />
-          <SecurityTimeline />
-        </div>
-        <SecurityOperations source={source} />
+      <div className={styles.filter}>
+        <h2>Sessions</h2>
+        <button className={scene.control} type="button" onClick={() => choose("password")}>Change password</button>
       </div>
+      <p className={styles.caption}>Refresh tokens rotate on renewal. Revoking a session ends its access immediately.</p>
+      <ul className={styles.sessions}>
+        {account.sessions.map((session, index) => (
+          <li key={session.sessionId}>
+            <div>
+              <strong>{session.current ? "Current session" : `Other session ${index}`}</strong>
+              <small>Last issued {localTime.format(new Date(session.issuedAt))}</small>
+              <small>Expires {localTime.format(new Date(session.expiresAt))}</small>
+            </div>
+            <button className={scene.control} type="button" onClick={() => choose(session.current ? "logout" : session)}
+              aria-label={session.current ? "Sign out here" : `Revoke other session ${index}`}>
+              {session.current ? "Sign out here" : "Revoke"}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {account.activeSessions > account.sessions.length && <small>Showing your current session and the 11 most recent others.</small>}
+      <div className={styles.filter}>
+        <h2>Recent activity</h2>
+        <label><input type="checkbox" checked={signInsOnly} onChange={event => setSignInsOnly(event.target.checked)} /> Sign-ins only</label>
+      </div>
+      <p className={styles.caption}>Last 12 successful account events · Local time</p>
+      {events.length ? (
+        <ol className={styles.timeline}>
+          {events.map(({ type, occurredAt }, index) => (
+            <li key={occurredAt + type + index}>
+              <AccountIcon name={type === "REFRESH_SUCCESS" ? "refresh" : type === "LOGIN_SUCCESS" ? "security" : "profile"} />
+              <strong>{labels[type]}</strong>
+              <time dateTime={occurredAt}>{localTime.format(new Date(occurredAt))}</time>
+            </li>
+          ))}
+        </ol>
+      ) : <p role="status">{signInsOnly ? "No sign-ins in the latest events." : "No activity recorded yet."}</p>}
     </>
+  );
+}
+
+export default function SecurityCenter() {
+  const [state, setState] = useState<State>({ status: "loading" });
+  const [reload, setReload] = useState(0);
+  const [action, setAction] = useState<Action | null>(null);
+  const [notice, setNotice] = useState<{ revision: number; text: string } | null>(null);
+  const revision = readAuthSessionRevision();
+  const [leaving, setLeaving] = useState(false);
+  const [failure, setFailure] = useState<{ revision: number; requestId: string | null } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const sessionRevision = readAuthSessionRevision();
+    const isCurrent = () => active && sessionRevision === readAuthSessionRevision();
+
+    async function load() {
+      try {
+        const token = await ensureAuthToken();
+        if (!isCurrent()) return;
+        if (!token) {
+          setState({ status: "guest" });
+          return;
+        }
+        const result = await withAuthSessionRetry(token, activeToken => getAccountSecurity(activeToken, controller.signal),
+          error => normalizeAuthError(error).status === 401, { sessionRevision, isCurrent });
+        if (isCurrent()) setState({ status: "ready", account: result.value });
+      } catch (error) {
+        if (!isCurrent() || isAuthSessionInvalidatedError(error)) return;
+        const details = normalizeAuthError(error);
+        if (details.status === 401) clearAuthToken();
+        else setState({ status: "error", message: details.message, requestId: details.requestId });
+      }
+    }
+
+    function changeSession() {
+      if (isCurrent()) return;
+      active = false;
+      setAction(null);
+      setState({ status: "loading" });
+      setReload(value => value + 1);
+    }
+    window.addEventListener(AUTH_STATE_EVENT, changeSession);
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+      window.removeEventListener(AUTH_STATE_EVENT, changeSession);
+    };
+  }, [reload]);
+
+  async function confirm(current: string, next: string) {
+    if (revision !== readAuthSessionRevision() || !action) return;
+    if (action === "logout") return signOut();
+    if (action === "password") {
+      await changeAccountPassword(revision, current, next);
+      if (!readAuthToken() && readAuthSessionRevision() === revision + 1) {
+        setNotice({ revision: revision + 1, text: "Password changed. Sign in again on each device." });
+      }
+      return;
+    }
+    const token = readAuthToken();
+    if (!token) return;
+    await withAuthSessionRetry(token, active => revokeSession(active, action.sessionId),
+      error => normalizeAuthError(error).status === 401,
+      { sessionRevision: revision, isCurrent: () => readAuthSessionRevision() === revision });
+    if (revision !== readAuthSessionRevision()) return;
+    setAction(null);
+    setNotice({ revision, text: "The selected session is no longer active." });
+    setState({ status: "loading" });
+    setReload(value => value + 1);
+  }
+
+  async function signOut() {
+    if (leaving) return;
+    setLeaving(true);
+    setFailure(null);
+    try {
+      await logout();
+    } catch (error) {
+      if (!readAuthToken()) setFailure({
+        revision: readAuthSessionRevision(), requestId: normalizeAuthError(error).requestId,
+      });
+    } finally {
+      setLeaving(false);
+    }
+  }
+
+  return (
+    <div className={styles.layout}>
+      <div className={styles.overview}>
+        <div className={styles.emblem}><OrbitArt variant="shield" /></div>
+        <div>
+          <p className={scene.kicker}>Account access</p>
+          <h1 className={scene.title}>Security<span>.</span></h1>
+          <p className={styles.lede}>Review sign-ins and session renewals across your account.</p>
+          <Link href="/settings" className={scene.link}>Account settings <AccountIcon name="arrow" /></Link>
+        </div>
+      </div>
+      <section className={styles.log} aria-label="Account sessions">
+        {notice?.revision === revision && <p role="status">{notice.text}</p>}
+        {action && state.status === "ready" && <ActionDialog action={action} onClose={() => setAction(null)} onConfirm={confirm} />}
+        {failure && failure.revision === readAuthSessionRevision() && (
+          <div role="alert">
+            <p>Signed out locally. Server sign-out could not be confirmed.</p>
+            <RequestIdSupportText requestId={failure.requestId} />
+            <button className={scene.control} type="button" onClick={signOut} disabled={leaving}>Retry sign out</button>
+          </div>
+        )}
+        {state.status === "loading" && <p role="status">Checking your session…</p>}
+        {state.status === "guest" && !leaving && (
+          <div className={styles.access}>
+            <AccountIcon name="security" />
+            <h2>View your activity</h2>
+            <p>Sign in to see your recent account events and manage this session.</p>
+            <div className={scene.actions}>
+              <Link className={scene.primary} href="/login?returnTo=%2Fsecurity">Sign in</Link>
+              <Link className={scene.link} href="/register?returnTo=%2Fsecurity">Create account</Link>
+            </div>
+          </div>
+        )}
+        {state.status === "error" && <div role="alert">
+          <h2>Activity unavailable</h2>
+          <p>{state.message}</p><RequestIdSupportText requestId={state.requestId} />
+        </div>}
+        {state.status === "ready" && <>
+          {state.account.emailVerified ? <small>Email verified</small> :
+            <AccountMail flow="verification" key={revision} onVerified={() => setReload(value => value + 1)} />}
+          <Activity account={state.account} choose={setAction} />
+        </>}
+        {(state.status === "ready" || state.status === "error") && (
+          <div className={scene.actions}>
+            <button className={scene.control} type="button" onClick={() => {
+              setState({ status: "loading" });
+              setReload(value => value + 1);
+            }}><AccountIcon name="refresh" />Refresh activity</button>
+          </div>
+        )}
+        {leaving && <p role="status">Signing out…</p>}
+      </section>
+    </div>
   );
 }

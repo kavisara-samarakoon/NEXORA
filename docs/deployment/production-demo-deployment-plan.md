@@ -35,7 +35,7 @@ or a JDBC URL containing `user`/`password` into `NEXORA_DB_URL`. The Java driver
 uses `channelBinding` (camel case). `sslmode=require` enables TLS; certificate
 verification modes need matching trust configuration. [Neon Java settings](https://neon.com/docs/guides/java)
 
-On startup, existing Flyway V1–V12 migrations initialize the schema and existing
+On startup, existing Flyway V1–V15 migrations initialize the schema and existing
 seed data; Hibernate only validates it. Do not run `clean`, reset migration
 history, or edit migrations to bypass a failure. The hosted validation test
 also starts Flyway, so run it only against this disposable database.
@@ -142,8 +142,8 @@ NEXORA_RUN_HOSTED_POSTGRES_VALIDATION=true bash scripts/deployment/validate-host
 
 This checks hosted profile initialization, a live SQL connection/query, Flyway
 history, and JPA schema validation; it does not start the HTTP server or test
-restart persistence. The current opt-in test requires exactly 12 successful
-versioned migrations (V1–V12), latest successful migration version `12`, and
+restart persistence. The current opt-in test requires exactly 15 successful
+versioned migrations (V1–V15), latest successful migration version `15`, and
 zero failed migrations. Keep only redacted results. Do not share raw
 provider errors, database URLs, cookies, or credentials in screenshots/logs.
 

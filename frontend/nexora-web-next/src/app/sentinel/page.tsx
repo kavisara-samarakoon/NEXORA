@@ -1,37 +1,24 @@
+import { getSentinelStatus } from "@/lib/api";
 import type { Metadata } from "next";
 import CinematicTopNav from "@/components/CinematicTopNav";
-import ProductFeedNotice from "@/components/ProductFeedNotice";
 import SentinelExperience from "@/components/SentinelExperience";
-import { getSentinel } from "@/lib/api";
 import { createPageMetadata } from "@/lib/metadata";
-import styles from "@/components/SentinelProduct.module.css";
+import scene from "@/components/AccountScene.module.css";
 
 export const metadata: Metadata = createPageMetadata({
   title: "NEXORA Sentinel",
-  description: "Preview NEXORA Sentinel, an AI assistant concept for game discovery, deal guidance, giveaways, and account safety.",
+  description: "Explore game offers, wishlist prices and account safety with Sentinel.",
   path: "/sentinel",
-  keywords: ["gaming AI assistant", "game recommendations", "deal assistant", "account safety guidance"],
+  keywords: ["NEXORA", "NEXORA Sentinel"],
 });
 
 export default async function SentinelPage() {
-  const sentinel = await getSentinel();
-
+  const status = await getSentinelStatus();
   return (
-    <div className={styles.scene}>
-      <div className={styles.atmosphere} aria-hidden="true" />
-      <div className={styles.vignette} aria-hidden="true" />
-
-      <CinematicTopNav className={styles.productHeader} />
-
-      <main className={`${styles.stage} nx-page-reveal`} id="main-content" tabIndex={-1}>
-        <div className={styles.noticeArea}>
-          <ProductFeedNotice
-            label="Sentinel"
-            source={sentinel.source}
-          />
-        </div>
-
-        <SentinelExperience {...sentinel} />
+    <div className={scene.scene}>
+      <CinematicTopNav className={scene.header} />
+      <main className={`${scene.stage} nx-page-reveal`} id="main-content" tabIndex={-1}>
+        <SentinelExperience provider={status ? [status.aiStatus, status.geminiApi].join(" · ") : "Provider status unavailable"} />
       </main>
     </div>
   );

@@ -31,18 +31,9 @@ public class NotificationDispatcher {
 
         try {
             notificationSender.send(request);
-            LOGGER.info(
-                    "Target-reached notification dispatched with provider {} for "
-                            + "wishlist item {}",
-                    properties.getProvider(),
-                    request.wishlistItemId()
-            );
+            LOGGER.info("Notification handler completed");
         } catch (RuntimeException exception) {
-            LOGGER.warn(
-                    "Target-reached notification failed for wishlist item {} ({})",
-                    request.wishlistItemId(),
-                    exception.getMessage()
-            );
+            LOGGER.warn("Notification handler failed type={}", exception.getClass().getSimpleName());
         }
     }
 }

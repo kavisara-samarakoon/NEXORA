@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import AddWishlistItemForm from "@/components/AddWishlistItemForm";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import DealArtwork from "@/components/DealArtwork";
+import AddWishlistItemForm, { type AddWishlistItemFormMessage, type AddWishlistItemSubmissionResult } from "@/components/AddWishlistItemForm";
 import { ProductFeedRetry } from "@/components/ProductFeedNotice";
 import RequestIdSupportText from "@/components/RequestIdSupportText";
 import UxStatePanel, { UxSkeleton } from "@/components/UxStatePanel";
@@ -14,28 +15,34 @@ import {
   type WishlistItem,
   type WishlistPriceHistoryPoint,
   type WishlistPriority,
-  type WishlistStatus,
 } from "@/data/wishlist";
 import type { WishlistResult } from "@/lib/api";
 import { normalizeAuthError } from "@/lib/auth";
-import { AUTH_STATE_EVENT, clearAuthToken, ensureAuthToken } from "@/lib/auth-client";
+import {
+  AUTH_STATE_EVENT,
+  clearAuthToken,
+  ensureAuthToken,
+  assertAuthSessionRevision,
+  isAuthSessionInvalidatedError,
+  readAuthSessionRevision,
+  readAuthToken,
+  withAuthSessionRetry,
+} from "@/lib/auth-client";
 import { normalizeTargetPriceInput } from "@/lib/target-price";
 import { wishlistCardIdentity } from "@/lib/wishlist-card-identity";
+import NotificationPreferencesPanel from "@/components/NotificationPreferencesPanel";
+import styles from "@/components/WishlistProduct.module.css";
 import {
-  getMyNotificationPreferences,
-  normalizeNotificationPreferenceError,
-  updateMyNotificationPreferences,
-  withNotificationPreferenceAuthRetry,
-  type NotificationPreferences,
-} from "@/lib/user-notification-preferences";
-import {
+  addMyWishlistItem,
   deleteMyWishlistItem,
   getMyWishlist,
   getMyWishlistAlertEvents,
   getMyWishlistPriceHistory,
   normalizeUserWishlistError,
+  refreshMyWishlistPrices,
   updateMyWishlistAlert,
   withWishlistAuthRetry,
+  type AddWishlistItemPayload,
   type UpdateWishlistAlertPayload,
 } from "@/lib/user-wishlist";
 
@@ -44,45 +51,14 @@ type ItemMessage = {
   kind: "success" | "error";
   text: string;
   requestId?: string | null;
+  itemId?: number;
+  itemTitle?: string;
+  retryLabel?: string;
+  retry?: () => void;
 };
 type PriceHistoryState = "idle" | "loading" | "loaded" | "unavailable";
-type NumericPriceHistoryPoint = WishlistPriceHistoryPoint & { priceAmount: number };
-type NotificationPreferenceLoadState = "idle" | "loading" | "ready" | "error";
 
 const PRICE_HISTORY_REQUEST_LIMIT = 15;
-const PRICE_HISTORY_TIMELINE_LIMIT = 5;
-const notificationPreferenceFields = [
-  {
-    key: "emailEnabled",
-    label: "Email alerts",
-    description: "Opt in to the future configured email channel.",
-  },
-  {
-    key: "inAppEnabled",
-    label: "In-app / log alerts",
-    description: "Keep local product-side notification signals enabled.",
-  },
-  {
-    key: "targetReachedEnabled",
-    label: "Target reached",
-    description: "Notify when a tracked price reaches its target.",
-  },
-  {
-    key: "priceDropEnabled",
-    label: "Price drops",
-    description: "Keep price-drop notification intent enabled.",
-  },
-  {
-    key: "freeGameEnabled",
-    label: "Free games",
-    description: "Keep free-game notification intent enabled.",
-  },
-] as const satisfies readonly {
-  key: keyof NotificationPreferences;
-  label: string;
-  description: string;
-}[];
-
 function protectedWishlistError(error: unknown) {
   const wishlistError = normalizeUserWishlistError(error);
   if (wishlistError.code !== "unknown_error") return wishlistError;
@@ -91,28 +67,29 @@ function protectedWishlistError(error: unknown) {
   return authError.code === "unknown_error" ? wishlistError : authError;
 }
 
-const wishlistPriorities: readonly WishlistPriority[] = ["high", "medium", "low"];
+async function requestCurrentWishlistSnapshot<T>(
+  token: string,
+  request: (activeToken: string) => Promise<T>,
+  isCurrent: () => boolean,
+): Promise<{ value: T; token: string; sessionRevision: number }> {
+  // The synchronous classifier checks freshness at the final recovery decision,
+  // after rejection has propagated beyond the inner request guard.
+  return withAuthSessionRetry(token, async (activeToken) => {
+    if (!isCurrent()) throw new Error("The wishlist snapshot was superseded.");
+    try {
+      return await request(activeToken);
+    } catch (error) {
+      if (!isCurrent()) throw new Error("The wishlist snapshot was superseded.");
+      throw error;
+    }
+  }, (error) => normalizeUserWishlistError(error).status === 401 && isCurrent(),
+  { sessionRevision: readAuthSessionRevision(), isCurrent });
+}
 
-const wishlistNetworkIcons = {
-  bolt: "⚡",
-  globe: "🌐",
-  mail: "📬",
-  shield: "🛡️",
-} as const;
+const wishlistPriorities: readonly WishlistPriority[] = ["high", "medium", "low"];
 
 function alertsFor(items: readonly WishlistItem[]): Record<number, boolean> {
   return Object.fromEntries(items.map((item) => [item.id, item.alertActive]));
-}
-
-function statusDetails(status: WishlistStatus) {
-  if (status === "price-drop") return { label: "Price drop", icon: "down" } as const;
-  if (status === "free-now") return { label: "Free now", icon: "gift" } as const;
-  return { label: "Tracking", icon: "signal" } as const;
-}
-
-function priorityLabel(priority: WishlistPriority) {
-  if (priority === "medium") return "Med";
-  return priority;
 }
 
 function alertEvaluationFor(item: WishlistItem): WishlistAlertEvaluation {
@@ -131,13 +108,6 @@ function alertEvaluationFor(item: WishlistItem): WishlistAlertEvaluation {
   };
 }
 
-function evaluationIcon(state: WishlistAlertEvaluation["state"]) {
-  if (state === "target-reached") return "✓";
-  if (state === "watching") return "↗";
-  if (state === "paused") return "Ⅱ";
-  return "?";
-}
-
 function formatAlertEventTime(createdAt: string) {
   const date = new Date(createdAt);
   if (Number.isNaN(date.getTime())) return "Recent";
@@ -153,10 +123,13 @@ function formatAlertEventTime(createdAt: string) {
 
 function priceHistorySourceLabel(source: string) {
   const knownSources: Record<string, string> = {
-    "wishlist-create": "Added to wishlist",
-    "price-refresh": "Price refresh",
-    "stored-provider": "Stored provider",
-    "cheapshark-provider": "CheapShark",
+    "wishlist-create": "User-entered (unverified)",
+    "alert-update": "Alert update (unverified)",
+    "price-refresh": "Price refresh (unverified)",
+    "stored-provider": "Stored snapshot (unverified)",
+    "cheapshark-provider": "Earlier CheapShark refresh (unverified)",
+    "cheapshark-refresh": "CheapShark",
+    "cheapshark-scheduled": "CheapShark scheduled check",
   };
   if (knownSources[source]) return knownSources[source];
 
@@ -166,208 +139,219 @@ function priceHistorySourceLabel(source: string) {
     : "Price snapshot";
 }
 
-function priceHistorySourceTone(source: string) {
-  if (source === "wishlist-create") return "added";
-  if (source === "cheapshark-provider") return "external";
-  if (source === "stored-provider") return "stored";
-  return "refresh";
+function knownWishlistCurrency(value?: string | null) {
+  const currency = value?.trim().toUpperCase();
+  return currency && Intl.supportedValuesOf("currency").includes(currency) ? currency : null;
 }
 
-function numericPriceHistory(
-  priceHistory: readonly WishlistPriceHistoryPoint[],
-): NumericPriceHistoryPoint[] {
-  return priceHistory.filter(
-    (point): point is NumericPriceHistoryPoint => point.priceAmount !== null,
+function isVerifiedObservationSource(source?: string | null): boolean {
+  return source === "cheapshark-refresh" || source === "cheapshark-scheduled";
+}
+
+function observationTime(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  const date = value.slice(0, 10);
+  const calendarDay = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(calendarDay.getTime()) && calendarDay.toISOString().slice(0, 10) === date ? time : null;
+}
+
+function comparablePriceHistory(points: readonly WishlistPriceHistoryPoint[]) {
+  const verified = points.filter((point) => isVerifiedObservationSource(point.source));
+  const observations = verified.flatMap((point) => {
+    const time = observationTime(point.observedAt);
+    const currency = knownWishlistCurrency(point.currency);
+    if (time === null || !currency || point.priceAmount === null || !Number.isFinite(point.priceAmount) || point.priceAmount < 0) return [];
+    return [{ point, time, currency, amount: point.priceAmount }];
+  }).toSorted((a, b) => a.time - b.time);
+  const currencies = [...new Set(observations.map((observation) => observation.currency))];
+  const hasMixedCurrencies = currencies.length > 1;
+  const comparable = hasMixedCurrencies ? [] : observations;
+  const first = comparable[0];
+  const last = comparable.at(-1);
+  const span = first && last ? last.time - first.time : 0;
+  const low = comparable.reduce<(typeof comparable)[number] | null>((min, current) => !min || current.amount < min.amount ? current : min, null);
+  const high = comparable.reduce<(typeof comparable)[number] | null>((max, current) => !max || current.amount > max.amount ? current : max, null);
+  return { points: comparable, low, high, first, last, span, verifiedCount: verified.length,
+    excludedVerifiedCount: verified.length - observations.length, currencies, hasMixedCurrencies };
+}
+
+type ComparablePriceHistory = ReturnType<typeof comparablePriceHistory>;
+
+function HistorySparkline({ history }: { history: ComparablePriceHistory }) {
+  const { points, low, high, first, span } = history;
+  if (!first || !low || !high || points.length < 2 || span === 0) return null;
+  const range = high.amount - low.amount;
+  const coordinates = points.map(({time,amount}) =>
+    `${2 + (time - first.time) / span * 116},${range === 0 ? 16 : 28 - (amount - low.amount) / range * 24}`);
+  return (
+    <svg className={styles.sparkline} viewBox="0 0 120 32" role="img"
+      aria-label={`${points.length} verified ${first.currency} price observations`}
+      preserveAspectRatio="none">
+      <polyline points={coordinates.join(" ")} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+      {coordinates.map((coordinate, index) => {
+        const [cx, cy] = coordinate.split(",");
+        return <circle key={points[index].point.id} cx={cx} cy={cy} r="1.6" fill="currentColor" />;
+      })}
+    </svg>
   );
 }
 
-function priceHistoryTrend(
-  points: readonly NumericPriceHistoryPoint[],
-  snapshotCount: number,
-) {
-  if (points.length === 0) {
-    return { label: "Non-numeric history", tone: "neutral" } as const;
-  }
-  if (points.length === 1) {
-    return {
-      label: snapshotCount === 1 ? "New snapshot" : "Not enough data",
-      tone: "new",
-    } as const;
-  }
-
-  const firstPrice = points[0].priceAmount;
-  const latestPrice = points[points.length - 1].priceAmount;
-  if (latestPrice < firstPrice) return { label: "Down", tone: "down" } as const;
-  if (latestPrice > firstPrice) return { label: "Up", tone: "up" } as const;
-  return { label: "Flat", tone: "flat" } as const;
+function historyExplanation(history: ComparablePriceHistory) {
+  if (history.hasMixedCurrencies) return `Mixed currencies (${history.currencies.join(", ")}). A combined price trend is unavailable.`;
+  if (!history.verifiedCount) return "Only unverified prices have been recorded.";
+  if (!history.points.length) return "The provider snapshots do not have a comparable price, known currency and valid timestamp.";
+  if (history.points.length === 1) return "One comparable price observation has been recorded so far.";
+  if (!history.span) return "The comparable prices share a timestamp.";
+  return null;
 }
 
-function priceHistoryBarHeight(amount: number, lowest: number, highest: number) {
-  if (lowest === highest) return 58;
-  return 22 + ((amount - lowest) / (highest - lowest)) * 78;
-}
-
-function wishlistStoreClass(store: string) {
-  if (store === "Steam") return "steam";
-  if (store === "Epic Games") return "epic";
-  if (store === "GOG") return "gog";
-  return "external";
-}
-
-function StatusIcon({ icon }: { icon: "down" | "gift" | "signal" }) {
-  if (icon === "down") return <span aria-hidden="true">↓</span>;
-  if (icon === "gift") return <span aria-hidden="true">🎁</span>;
-  return <span aria-hidden="true">📡</span>;
-}
-
-function PriceHistoryPanel({
-  itemId,
-  itemTitle,
-  onLoad,
-  points,
-  state,
-}: {
+function PriceHistoryPanel({ itemId, itemTitle, onLoad, points, history, state }: {
   itemId: number;
   itemTitle: string;
   onLoad: () => void;
   points: readonly WishlistPriceHistoryPoint[];
+  history: ComparablePriceHistory;
   state: PriceHistoryState;
 }) {
   const headingId = `wishlist-price-history-${itemId}`;
-  const numericPoints = numericPriceHistory(points);
-  const latestPoint = points.at(-1);
-  const lowestPoint = numericPoints.reduce<NumericPriceHistoryPoint | null>(
-    (lowest, point) => !lowest || point.priceAmount < lowest.priceAmount ? point : lowest,
-    null,
-  );
-  const highestPoint = numericPoints.reduce<NumericPriceHistoryPoint | null>(
-    (highest, point) => !highest || point.priceAmount > highest.priceAmount ? point : highest,
-    null,
-  );
-  const trend = priceHistoryTrend(numericPoints, points.length);
-  const timelinePoints = points.slice(-PRICE_HISTORY_TIMELINE_LIMIT).reverse();
-  const lowestAmount = lowestPoint?.priceAmount ?? 0;
-  const highestAmount = highestPoint?.priceAmount ?? 0;
+  const explanation = historyExplanation(history);
+  const timeline = points.toSorted((a, b) => (observationTime(b.observedAt) ?? -Infinity) - (observationTime(a.observedAt) ?? -Infinity));
 
   return (
-    <section
-      className={`wl-card__price-history wl-card__price-history--${state}`}
-      aria-labelledby={headingId}
-    >
-      <div className="wl-card__price-history-header">
-        <div>
-          <span>Price intelligence</span>
-          <strong id={headingId}>Recent price history</strong>
+    <section className={styles.detailSection} aria-labelledby={headingId}>
+      <h3 id={headingId}>Recorded price history</h3>
+      {state === "idle" ? (
+        <button className={styles.control} type="button" aria-label={`View price history for ${itemTitle}`} onClick={onLoad}>View history</button>
+      ) : null}
+      {state === "loading" ? <p role="status">Loading price history…</p> : null}
+      {state === "unavailable" ? (
+        <div role="status">
+          <p>Price history is unavailable.</p>
+          <button className={styles.control} type="button" aria-label={`Retry price history for ${itemTitle}`} onClick={onLoad}>Retry history</button>
         </div>
-        {state === "loaded" && points.length > 0 && (
-          <span className={`wl-card__history-trend wl-card__history-trend--${trend.tone}`}>
-            {trend.label}
-          </span>
-        )}
-      </div>
-
-      {state === "idle" && (
-        <div className="wl-card__history-state wl-card__history-state--idle">
-          <p>See recent snapshots and how this price is moving.</p>
-          <button type="button" aria-label={`View price history for ${itemTitle}`} onClick={onLoad}>View history</button>
-        </div>
-      )}
-
-      {state === "loading" && (
-        <div className="wl-card__history-state wl-card__history-state--loading" role="status" aria-busy="true">
-          <div aria-hidden="true"><span /><span /><span /></div>
-          <p><strong>Loading price history</strong><small>Waiting for recent snapshots stored for this account item.</small></p>
-        </div>
-      )}
-
-      {state === "unavailable" && (
-        <div className="wl-card__history-state wl-card__history-state--error" role="status">
-          <p><strong>Price history unavailable</strong><small>The account history route could not be reached. This item and its alert settings remain available; retry is manual.</small></p>
-          <button type="button" aria-label={`Retry price history for ${itemTitle}`} onClick={onLoad}>Retry history</button>
-        </div>
-      )}
-
-      {state === "loaded" && points.length === 0 && (
-        <div className="wl-card__history-state wl-card__history-state--empty" role="status">
-          <strong>No snapshots yet</strong>
-          <p>No snapshots are stored for this account item. This is an account-history state, not a statement about every store price.</p>
-        </div>
-      )}
-
-      {state === "loaded" && latestPoint && (
-        <div className="wl-card__history-content">
-          <p className="sr-only" role="status">Price history loaded for {itemTitle} with {points.length} snapshots.</p>
-          <dl className="wl-card__history-stats">
-            <div><dt>Latest</dt><dd>{latestPoint.priceLabel}</dd></div>
-            <div><dt>Lowest</dt><dd>{lowestPoint?.priceLabel ?? "—"}</dd></div>
-            <div><dt>Highest</dt><dd>{highestPoint?.priceLabel ?? "—"}</dd></div>
-            <div><dt>Snapshots</dt><dd>{points.length}</dd></div>
-            <div>
-              <dt>Last observed</dt>
-              <dd><time dateTime={latestPoint.observedAt}>{formatAlertEventTime(latestPoint.observedAt)}</time></dd>
-            </div>
-          </dl>
-
-          <div className="wl-card__history-visual">
-            <div className="wl-card__history-visual-heading">
-              <span>Observed trend</span>
-              <strong>{trend.label}</strong>
-            </div>
-            {numericPoints.length === 0 ? (
-              <p>These snapshots use labels such as TBA, so a numeric trend is not available.</p>
-            ) : (
-              <div
-                className={numericPoints.length === 1
-                  ? "wl-card__history-bars wl-card__history-bars--single"
-                  : "wl-card__history-bars"}
-                role="img"
-                aria-label={numericPoints.length === 1
-                  ? `One numeric price snapshot: ${numericPoints[0].priceLabel}`
-                  : `${numericPoints.length} numeric price snapshots, trending ${trend.label.toLowerCase()}`}
-              >
-                {numericPoints.map((point) => (
-                  <span
-                    aria-hidden="true"
-                    key={point.id}
-                    style={{
-                      height: `${priceHistoryBarHeight(
-                        point.priceAmount,
-                        lowestAmount,
-                        highestAmount,
-                      )}%`,
-                    }}
-                    title={`${point.priceLabel} · ${formatAlertEventTime(point.observedAt)}`}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="wl-card__history-timeline">
-            <div className="wl-card__history-timeline-heading">
-              <strong>Recent snapshots</strong>
-              <span>Newest first</span>
-            </div>
-            <ol aria-label="Recent price snapshots, newest first">
-              {timelinePoints.map((point) => (
-                <li key={point.id}>
-                  <span className="wl-card__history-timeline-dot" aria-hidden="true" />
-                  <div>
-                    <strong>{point.priceLabel}</strong>
-                    <time dateTime={point.observedAt}>
-                      {formatAlertEventTime(point.observedAt)}
-                    </time>
-                  </div>
-                  <span className={`wl-card__history-source wl-card__history-source--${priceHistorySourceTone(point.source)}`}>
-                    {priceHistorySourceLabel(point.source)}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </div>
-      )}
+      ) : null}
+      {state === "loaded" && !points.length ? <p role="status">No snapshots yet.</p> : null}
+      {state === "loaded" && points.length ? (
+        <>
+          <p role="status">{explanation ?? `${history.points.length} comparable ${history.first?.currency} observations.`}</p>
+          {history.excludedVerifiedCount ? (
+            <p>{history.excludedVerifiedCount} provider snapshot(s) lacked a comparable amount, known currency or valid timestamp.</p>
+          ) : null}
+          <HistorySparkline history={history} />
+          {history.low && history.high && history.last ? (
+            <dl className={styles.historyStats}>
+              <div><dt>Latest comparable</dt><dd>{history.last.point.priceLabel}</dd></div>
+              <div><dt>Lowest comparable</dt><dd>{history.low.point.priceLabel}</dd></div>
+              <div><dt>Highest comparable</dt><dd>{history.high.point.priceLabel}</dd></div>
+            </dl>
+          ) : null}
+          <ol className={styles.historyTimeline} aria-label="Recorded snapshots, newest first">
+            {timeline.map((point) => (
+              <li key={point.id}>
+                <strong>{point.priceLabel} · {knownWishlistCurrency(point.currency) ?? "Currency unknown"}</strong>
+                <span>{priceHistorySourceLabel(point.source)}</span>
+                {observationTime(point.observedAt) === null ? <span>Timestamp unavailable</span> :
+                  <time dateTime={point.observedAt}>{formatAlertEventTime(point.observedAt)}</time>}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
     </section>
+  );
+}
+
+function WishlistDialog({ title, trigger, fallbackId, onClose, children }: {
+  title: string;
+  trigger: HTMLButtonElement;
+  fallbackId?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const revision = readAuthSessionRevision();
+    dialog.showModal();
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      queueMicrotask(() => {
+        if (!dialog.open && revision === readAuthSessionRevision()) {
+          const target = trigger.isConnected ? trigger : fallbackId ? document.getElementById(fallbackId) : null;
+          target?.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [fallbackId, trigger]);
+
+  return (
+    <dialog ref={dialogRef} className={styles.dialog} aria-labelledby="wishlist-dialog-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const controls = [...event.currentTarget.querySelectorAll<HTMLElement>("button, input, select, a[href], summary")]
+          .filter((element) => !element.matches(":disabled") && element.tabIndex >= 0 && element.getClientRects().length);
+        const first = controls[0];
+        const last = controls.at(-1);
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }}>
+      <header className={styles.dialogHeader}>
+        <h2 id="wishlist-dialog-title">{title}</h2>
+        <button type="button" className={styles.iconButton} aria-label="Close wishlist dialog"
+          ref={closeRef} onClick={onClose}>×</button>
+      </header>
+      <div className={styles.dialogBody}>{children}</div>
+    </dialog>
+  );
+}
+
+function savedTargetReached(item: WishlistItem) {
+  return item.alertActive && item.alertEvaluation?.state === "target-reached"
+    && item.alertEvaluation.targetReached && isVerifiedObservationSource(item.priceSource);
+}
+
+function wishlistWorkspaceStats(items: readonly WishlistItem[], personal: boolean) {
+  if (!personal) return [
+    { label: "Preview games", value: items.length },
+    { label: "Sample price drops", value: items.filter((item) => item.status === "price-drop").length },
+  ];
+  return [
+    { label: "Saved games", value: items.length },
+    { label: "Active alerts", value: items.filter((item) => item.alertActive).length },
+    { label: "Recorded price drops", value: items.filter((item) => item.status === "price-drop" && isVerifiedObservationSource(item.priceSource)).length },
+    { label: "Targets reached", value: items.filter(savedTargetReached).length },
+  ];
+}
+
+function compactAlertLabel(item: WishlistItem) {
+  const evaluation = alertEvaluationFor(item);
+  if (!item.alertActive || evaluation.state === "paused") return "Alert paused";
+  if (savedTargetReached(item)) return "Target reached";
+  return evaluation.state === "watching" ? "Watching" : "Awaiting verified price";
+}
+
+function WishlistPrices({ item, personal }: { item: WishlistItem; personal: boolean }) {
+  return (
+    <dl className={styles.prices}>
+      <div className={styles.recordedPrice}>
+        <dt>{personal ? "Current recorded" : "Preview price"}</dt>
+        <dd>{item.currentPrice}{knownWishlistCurrency(item.currency) ? <small>{knownWishlistCurrency(item.currency)}</small> : null}</dd>
+        {personal && !isVerifiedObservationSource(item.priceSource) ? <small>Unverified</small> : null}
+      </div>
+      <div><dt>Target</dt><dd>{item.targetPrice}</dd></div>
+      <div><dt>Lowest recorded</dt><dd>{item.lowestEver}</dd>
+        {personal && !isVerifiedObservationSource(item.lowestEverSource) ? <small>Unverified</small> : null}
+      </div>
+    </dl>
   );
 }
 
@@ -383,6 +367,7 @@ function WishlistCard({
   onAuthenticationRequired,
   onTokenChanged,
   onUpdateAlert,
+  onDialogOpenChange,
 }: {
   alertIsActive: boolean;
   authToken: string | null;
@@ -391,7 +376,7 @@ function WishlistCard({
   isUpdating: boolean;
   item: WishlistItem;
   message?: ItemMessage;
-  onDelete: (item: WishlistItem) => void;
+  onDelete: (item: WishlistItem, button: HTMLButtonElement) => void;
   onAuthenticationRequired: () => void;
   onTokenChanged: (token: string) => void;
   onUpdateAlert: (
@@ -399,20 +384,51 @@ function WishlistCard({
     payload: UpdateWishlistAlertPayload,
     successMessage: string,
   ) => Promise<void>;
+  onDialogOpenChange?: (itemId: number, open: boolean) => void;
 }) {
-  const status = statusDetails(item.status);
-  const alertEvaluation = alertEvaluationFor(item);
-  const storeClass = wishlistStoreClass(item.store);
+  const renderSessionRevision = readAuthSessionRevision();
+  const historyOwner = useRef<{ active: boolean; item: WishlistItem; sessionRevision: number } | null>(null);
+  const historyRequestVersion = useRef(0);
+  const [dialogTrigger, setDialogTrigger] = useState<HTMLButtonElement | null>(null);
   const [targetPrice, setTargetPrice] = useState(item.targetPrice);
   const [validationMessage, setValidationMessage] = useState<string | null>(null);
-  const [priceHistory, setPriceHistory] = useState<WishlistPriceHistoryPoint[]>([]);
-  const [priceHistoryState, setPriceHistoryState] = useState<PriceHistoryState>("idle");
+  const [historySnapshot, setHistorySnapshot] = useState<{
+    item: WishlistItem; sessionRevision: number; points: WishlistPriceHistoryPoint[]; state: PriceHistoryState;
+  } | null>(null);
+  const ownsHistory = historySnapshot?.item === item && historySnapshot.sessionRevision === renderSessionRevision;
+  const priceHistory = ownsHistory ? historySnapshot.points : [];
+  const priceHistoryState = ownsHistory ? historySnapshot.state : "idle";
+  const history = useMemo(() => comparablePriceHistory(ownsHistory ? historySnapshot.points : []), [historySnapshot, ownsHistory]);
+  function setPriceHistory(points: WishlistPriceHistoryPoint[]) {
+    setHistorySnapshot({ item, sessionRevision: renderSessionRevision, points, state: "loaded" });
+  }
+  function setPriceHistoryState(state: PriceHistoryState) {
+    setHistorySnapshot((current) => ({ item, sessionRevision: renderSessionRevision, state,
+      points: current?.item === item && current.sessionRevision === renderSessionRevision ? current.points : [] }));
+  }
+  useEffect(() => {
+    const owner = { active: true, item, sessionRevision: renderSessionRevision };
+    historyOwner.current = owner;
+    return () => {
+      owner.active = false;
+    };
+  }, [item, renderSessionRevision]);
+  useEffect(() => () => {
+    onDialogOpenChange?.(item.id, false);
+  }, [item.id, onDialogOpenChange]);
   const titleId = `wishlist-item-title-${item.id}`;
   const targetHelpId = `wishlist-target-price-help-${item.id}`;
   const settingsMessageId = `wishlist-settings-message-${item.id}`;
 
   async function loadPriceHistory() {
-    if (!authToken || priceHistoryState === "loading") return;
+    const sessionRevision = renderSessionRevision;
+    const owner = historyOwner.current;
+    if (!owner?.active || owner.item !== item || owner.sessionRevision !== sessionRevision
+      || sessionRevision !== readAuthSessionRevision()
+      || !authToken || priceHistoryState === "loading") return;
+    const requestVersion = ++historyRequestVersion.current;
+    const isCurrent = () => owner.active && owner === historyOwner.current
+      && requestVersion === historyRequestVersion.current && sessionRevision === readAuthSessionRevision();
     setPriceHistoryState("loading");
 
     try {
@@ -423,11 +439,15 @@ function WishlistCard({
           item.id,
           PRICE_HISTORY_REQUEST_LIMIT,
         ),
+        { sessionRevision, isCurrent },
       );
+      if (!isCurrent()) return;
+      assertAuthSessionRevision(result.sessionRevision);
       onTokenChanged(result.token);
       setPriceHistory(result.value);
       setPriceHistoryState("loaded");
     } catch (error) {
+      if (!isCurrent() || isAuthSessionInvalidatedError(error) || sessionRevision !== readAuthSessionRevision()) return;
       const details = protectedWishlistError(error);
       if (details.status === 401) {
         onAuthenticationRequired();
@@ -443,6 +463,7 @@ function WishlistCard({
 
     if (!normalizedTargetPrice) {
       setValidationMessage("Enter a valid price such as $15.00 or FREE.");
+      event.currentTarget.querySelector("input")?.focus();
       return;
     }
 
@@ -455,167 +476,126 @@ function WishlistCard({
     );
   }
 
+  const evaluation = alertEvaluationFor(item);
+  const busy = isUpdating || isDeleting;
+  const discount = canManage && isVerifiedObservationSource(item.priceSource) && item.discount
+    && /^-\d+(?:\.\d+)?%$/.test(item.discount) ? item.discount : null;
+  const historyLabel = priceHistoryState === "loading" ? "Loading history…" : priceHistoryState === "loaded" && history.span
+    ? "Recorded history" : priceHistoryState === "loaded" && !priceHistory.length ? "No snapshots yet" : "View history";
   return (
-    <article className={`wl-card wl-card--${storeClass}`} aria-busy={isDeleting || isUpdating} aria-labelledby={titleId}>
-      <div className={`wl-card__accent wl-card__accent--${storeClass}`} />
-      <div className="wl-card__header">
-        <span className={`wl-card__store wl-card__store--${storeClass}`}>{item.store}</span>
-        <span className={`wl-card__priority wl-card__priority--${item.priority}`}>
-          {priorityLabel(item.priority)}
-        </span>
-      </div>
-
-      <h2 id={titleId}>{item.title}</h2>
-      <div className="wl-card__status-row">
-        <span className={`wl-card__status wl-card__status--${item.status}`}>
-          <StatusIcon icon={status.icon} />
-          {status.label}
-        </span>
-        <span className={alertIsActive ? "wl-card__alert wl-card__alert--on" : "wl-card__alert"}>
-          <span aria-hidden="true" />
-          {alertIsActive ? "Alert on" : "Alert paused"}
-        </span>
-      </div>
-
-      {item.discount && <span className="wl-card__discount">{item.discount}</span>}
-
-      <div className="wl-card__prices" aria-label={`${item.title} price information`}>
-        <div><span>Current</span><strong className={item.currentPrice === "FREE" ? "wl-card__price--free" : undefined}>{item.currentPrice}</strong></div>
-        <div><span>Target</span><strong className="wl-card__price--target">{item.targetPrice}</strong></div>
-        <div><span>Lowest</span><strong>{item.lowestEver}</strong></div>
-      </div>
-
-      <div
-        className={`wl-card__evaluation wl-card__evaluation--${alertEvaluation.state}`}
-        aria-label={`Alert evaluation: ${alertEvaluation.message}`}
-      >
-        <span aria-hidden="true">{evaluationIcon(alertEvaluation.state)}</span>
-        <strong>{alertEvaluation.message}</strong>
-      </div>
-
-      {canManage && (
-        <div className="wl-card__alert-settings">
-          <form className="wl-card__target-form" onSubmit={handleTargetPriceSubmit}>
-            <label htmlFor={`wishlist-target-price-${item.id}`}>Target price</label>
-            <div>
-              <input
-                id={`wishlist-target-price-${item.id}`}
-                type="text"
-                maxLength={255}
-                value={targetPrice}
-                disabled={isUpdating}
-                aria-describedby={`${targetHelpId} ${settingsMessageId}`}
-                aria-invalid={Boolean(validationMessage)}
-                onChange={(event) => {
-                  setTargetPrice(event.target.value);
-                  if (validationMessage) setValidationMessage(null);
-                }}
-              />
-              <button type="submit" aria-label={`Save target price for ${item.title}`} disabled={isUpdating}>Save</button>
-            </div>
-            <small className="sr-only" id={targetHelpId}>Use a price such as $15.00 or FREE.</small>
-          </form>
-          <label className="wl-card__priority-field" htmlFor={`wishlist-priority-${item.id}`}>
-            <span>Priority<span className="sr-only"> for {item.title}</span></span>
-            <select
-              id={`wishlist-priority-${item.id}`}
-              value={item.priority}
-              disabled={isUpdating}
-              onChange={(event) => void onUpdateAlert(
-                item,
-                { priority: event.target.value as WishlistPriority },
-                `Priority for ${item.title} was updated.`,
-              )}
-            >
-              {wishlistPriorities.map((priority) => (
-                <option key={priority} value={priority}>{priority}</option>
-              ))}
-            </select>
-          </label>
+    <article className={styles.card} aria-busy={busy || undefined} aria-labelledby={titleId}>
+      <div className={styles.art}><DealArtwork title={item.title} thumbUrl={item.thumbUrl} /></div>
+      {(canManage || discount) ? (
+        <div className={styles.cardBadges}>
+          {discount ? <span className={styles.discount}>{discount}</span> : null}
+          {canManage ? (
+            <span className={styles.saved} role="img" aria-label="Saved to your wishlist">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M12 21 3.4 12.8a5.5 5.5 0 0 1 7.8-7.8l.8.8.8-.8a5.5 5.5 0 0 1 7.8 7.8Z" />
+              </svg>
+            </span>
+          ) : null}
         </div>
-      )}
-
-      {canManage && (
-        <PriceHistoryPanel
-          itemId={item.id}
-          itemTitle={item.title}
-          onLoad={() => void loadPriceHistory()}
-          points={priceHistory}
-          state={priceHistoryState}
-        />
-      )}
-
-      <div className="wl-card__actions">
-        <button
-          className={`wl-card__view wl-card__view--${storeClass}`}
-          type="button"
-          disabled
-          aria-label={`View deal for ${item.title} unavailable in this preview`}
-          title="Store redirects are planned for a later migration"
-        >
-          <span aria-hidden="true">↗</span>
-          View Deal
-        </button>
-        {canManage && (
-          <button
-            className={alertIsActive ? "wl-card__edit wl-card__edit--active" : "wl-card__edit"}
-            type="button"
-            aria-pressed={alertIsActive}
-            aria-label={`${alertIsActive ? "Pause" : "Enable"} alert for ${item.title}`}
-            disabled={isUpdating}
-            onClick={() => void onUpdateAlert(
-              item,
-              { alertActive: !alertIsActive },
-              `Alert for ${item.title} was ${alertIsActive ? "paused" : "enabled"}.`,
-            )}
-            title="Update this alert setting"
-          >
-            <span aria-hidden="true">{isUpdating ? "…" : "✏️"}</span>
-            {isUpdating ? "Saving" : alertIsActive ? "Pause Alert" : "Enable Alert"}
-          </button>
+      ) : null}
+      <div className={styles.cardBody}>
+        <h2 id={titleId}>{item.title}</h2>
+        <p className={styles.store}>{item.store}</p>
+        <WishlistPrices item={item} personal={canManage} />
+        {canManage ? (
+          <>
+            <button className={styles.historyLink} type="button" aria-haspopup="dialog"
+              aria-label={`View history for ${item.title}`}
+              onClick={(event) => {
+                setDialogTrigger(event.currentTarget);
+                onDialogOpenChange?.(item.id, true);
+                if (priceHistoryState === "idle" || priceHistoryState === "unavailable") void loadPriceHistory();
+              }}>
+              {priceHistoryState === "loaded" && history.span ? <HistorySparkline history={history} /> : null}
+              <span>{historyLabel}</span>
+            </button>
+            <button className={`${styles.outlineAction} wl-card__manage`} type="button" aria-haspopup="dialog"
+              data-wishlist-item-id={item.id}
+              data-target-reached={savedTargetReached(item) || undefined}
+              aria-label={`Manage alert for ${item.title} · ${compactAlertLabel(item)}`}
+              onClick={(event) => { setDialogTrigger(event.currentTarget); onDialogOpenChange?.(item.id, true); }}>
+              <span>{compactAlertLabel(item)}</span><span aria-hidden="true">→</span>
+            </button>
+          </>
+        ) : (
+          <Link className={styles.outlineAction} href={`/deals?title=${encodeURIComponent(item.title)}#deal-search`}
+            aria-label={`Find current deals for ${item.title}`}>Find current deals <span aria-hidden="true">↗</span></Link>
         )}
-        <button
-          className="wl-card__remove"
-          type="button"
-          disabled={!canManage || isDeleting || isUpdating}
-          aria-label={`Remove ${item.title}`}
-          title={canManage ? `Remove ${item.title} from your personal wishlist` : "Sign in to manage personal wishlist items"}
-          onClick={() => onDelete(item)}
-        >
-          <span aria-hidden="true">{isDeleting ? "…" : "✕"}</span>
-        </button>
       </div>
-      <small
-        className={validationMessage || message?.kind === "error"
-          ? "wl-card__settings-message wl-card__settings-message--error"
-          : message?.kind === "success"
-            ? "wl-card__settings-message wl-card__settings-message--success"
-            : "wl-card__settings-message"}
-        id={settingsMessageId}
-        role={validationMessage || message?.kind === "error" ? "alert" : isUpdating || message?.kind === "success" ? "status" : undefined}
-      >
-        {validationMessage
-          || (isUpdating ? "Saving alert settings…" : message?.text)
-          || (canManage ? "Alert settings sync with your account." : "Sign in to manage alert settings.")}
-      </small>
-      {!validationMessage && message?.kind === "error" ? (
-        <RequestIdSupportText requestId={message.requestId} />
+
+      {canManage && dialogTrigger ? (
+        <WishlistDialog title={item.title} trigger={dialogTrigger} onClose={() => { setDialogTrigger(null); setValidationMessage(null); onDialogOpenChange?.(item.id, false); }}>
+          <div className={styles.detailIdentity}>
+            <div className={styles.detailArt}><DealArtwork title={item.title} thumbUrl={item.thumbUrl} variant="modal" /></div>
+            <div>
+              <p className={styles.store}>{item.store}</p>
+              <WishlistPrices item={item} personal />
+            </div>
+          </div>
+          <section className={styles.detailSection} aria-label="Alert settings">
+            <h3>Alert settings</h3>
+            <p className={styles.evaluation} data-target-reached={savedTargetReached(item) || undefined}>
+              <strong>{compactAlertLabel(item)}</strong> · {evaluation.state === "target-reached" && !savedTargetReached(item)
+                ? "The recorded price is unverified." : evaluation.message}
+            </p>
+            <form className={styles.targetForm} onSubmit={handleTargetPriceSubmit}>
+              <label htmlFor={`wishlist-target-price-${item.id}`}>Target price</label>
+              <div>
+                <input id={`wishlist-target-price-${item.id}`} type="text" maxLength={255}
+                  value={targetPrice} disabled={busy} aria-describedby={`${targetHelpId} ${settingsMessageId}`}
+                  aria-invalid={Boolean(validationMessage)}
+                  onChange={(event) => {
+                    setTargetPrice(event.target.value);
+                    if (validationMessage) setValidationMessage(null);
+                  }} />
+                <button className={styles.control} type="submit" aria-label={`Save target price for ${item.title}`} disabled={busy}>Save</button>
+              </div>
+              <small className="sr-only" id={targetHelpId}>Use a price such as $15.00 or FREE.</small>
+            </form>
+            <div className={styles.detailActions}>
+              <label className={styles.priorityField} htmlFor={`wishlist-priority-${item.id}`}>
+                Priority
+                <select id={`wishlist-priority-${item.id}`} value={item.priority} disabled={busy}
+                  onChange={(event) => void onUpdateAlert(item, { priority: event.target.value as WishlistPriority }, `Priority for ${item.title} was updated.`)}>
+                  {wishlistPriorities.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
+                </select>
+              </label>
+              <button className={styles.control} type="button" aria-pressed={alertIsActive}
+                aria-label={`${alertIsActive ? "Pause" : "Enable"} alert for ${item.title}`} disabled={busy}
+                onClick={() => void onUpdateAlert(item, { alertActive: !alertIsActive }, `Alert for ${item.title} was ${alertIsActive ? "paused" : "enabled"}.`)}>
+                {alertIsActive ? "Pause alert" : "Enable alert"}
+              </button>
+            </div>
+            <p className={styles.feedback} id={settingsMessageId}
+              role={validationMessage || message?.kind === "error" ? "alert" : busy || message ? "status" : undefined}>
+              {validationMessage || (isUpdating ? "Saving alert settings…" : isDeleting ? "Removing game…" : message?.text)}
+              {!validationMessage && message?.kind === "error" ? <RequestIdSupportText requestId={message.requestId} /> : null}
+            </p>
+          </section>
+          <PriceHistoryPanel itemId={item.id} itemTitle={item.title} onLoad={() => void loadPriceHistory()}
+            points={priceHistory} history={history} state={priceHistoryState} />
+          <div className={styles.detailActions}>
+            <Link className={styles.control} href={`/deals?title=${encodeURIComponent(item.title)}#deal-search`}
+              aria-label={`Find current deals for ${item.title}`}>Find current deals <span aria-hidden="true">↗</span></Link>
+            <button className={styles.removeButton} type="button"
+              disabled={isUpdating} aria-disabled={isDeleting || undefined}
+              aria-label={`Remove ${item.title}`} onClick={(event) => onDelete(item, event.currentTarget)}>
+              Remove from Wishlist
+            </button>
+          </div>
+        </WishlistDialog>
       ) : null}
     </article>
   );
 }
 
 function WishlistAlertPanel({
-  alertEvents,
-  alertEventsLoading,
-  alertEventsMessage,
-  alerts,
-  authToken,
-  onAuthenticationRequired,
-  onTokenChanged,
-  source,
-  view,
-  wishlistItems,
+  alertEvents, alertEventsLoading, alertEventsMessage, alerts, authToken,
+  onAuthenticationRequired, onTokenChanged, view, wishlistItems,
 }: {
   alertEvents: readonly WishlistAlertEvent[];
   alertEventsLoading: boolean;
@@ -624,73 +604,25 @@ function WishlistAlertPanel({
   authToken: string | null;
   onAuthenticationRequired: () => void;
   onTokenChanged: (token: string) => void;
-  source: WishlistResult["source"];
   view: WishlistView;
   wishlistItems: readonly WishlistItem[];
 }) {
-  const activeAlerts = wishlistItems.filter((item) => alerts[item.id]).length;
-  const pausedAlerts = wishlistItems.length - activeAlerts;
-  const targetsReached = wishlistItems.filter(
-    (item) => item.alertEvaluation?.targetReached,
-  ).length;
-  const priceDrops = wishlistItems.filter((item) => item.status === "price-drop").length;
-  const freeNow = wishlistItems.filter((item) => item.status === "free-now").length;
-  const storeCounts = [
-    { store: "Steam", count: wishlistItems.filter((item) => item.store === "Steam").length, tone: "steam" },
-    { store: "Epic", count: wishlistItems.filter((item) => item.store === "Epic Games").length, tone: "epic" },
-    { store: "GOG", count: wishlistItems.filter((item) => item.store === "GOG").length, tone: "gog" },
-  ] as const;
-  const maxStoreCount = Math.max(1, ...storeCounts.map((store) => store.count));
-  const dataSource = view === "personal"
-    ? { value: "Account wishlist API", badge: "Personal" }
-    : { value: source === "api" ? "Public Spring Boot preview" : "Static public preview", badge: source === "api" ? "API" : "Static" };
-
-  const items = [
-    { label: "Alert Evaluation", value: view === "personal" ? "Computed by the backend" : "Evaluation preview", badge: view === "personal" ? "API" : "Public", tone: "orange", icon: "bolt" },
-    { label: "Data Source", value: dataSource.value, badge: dataSource.badge, tone: "blue", icon: "globe" },
-    { label: "Notification Queue", value: "Delivery planned for later", badge: "Future", tone: "purple", icon: "mail" },
-    { label: "Security", value: view === "personal" ? "JWT account access" : "Public preview data", badge: view === "personal" ? "Auth" : "Public", tone: "green", icon: "shield" },
-  ] as const;
+  const active = wishlistItems.filter((item) => alerts[item.id]).length;
+  const reached = wishlistItems.filter(savedTargetReached).length;
+  const stores = new Map<string, number>();
+  for (const item of wishlistItems) stores.set(item.store, (stores.get(item.store) ?? 0) + 1);
 
   return (
-    <aside className="wl-network" aria-labelledby="wishlist-alert-title">
-      <div className="wl-network__header">
-        <span className="wl-network__header-icon" aria-hidden="true">📡</span>
-        <div><span>Alert telemetry</span><h2 id="wishlist-alert-title">Wishlist Alert Status</h2></div>
-        <span className={`wl-network__live wl-network__live--${view === "personal" ? "personal" : "preview"}`}><span aria-hidden="true" /> {view === "personal" ? "Saved" : "Preview"}</span>
-      </div>
-
-      <div className="wl-network__items">
-        {items.map((item) => (
-          <div className="wl-network__item" key={item.label}>
-            <span className={`wl-network__item-icon wl-network__item-icon--${item.tone}`} aria-hidden="true">
-              {wishlistNetworkIcons[item.icon]}
-            </span>
-            <span className="wl-network__item-copy"><strong>{item.label}</strong><small>{item.value}</small></span>
-            <span className={`wl-network__badge wl-network__badge--${item.tone}`}>{item.badge}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="wl-network__summary">
-        <div className="wl-network__section-label"><span>Alert summary</span><strong>{view === "personal" ? "Account" : "Preview"}</strong></div>
-        <div className="wl-network__summary-rows">
-          <div><span className="wl-network__dot wl-network__dot--reached" /><span>Targets reached</span><strong>{targetsReached}</strong></div>
-          <div><span className="wl-network__dot wl-network__dot--active" /><span>Active alerts</span><strong>{activeAlerts}</strong></div>
-          <div><span className="wl-network__dot wl-network__dot--paused" /><span>Paused</span><strong>{pausedAlerts}</strong></div>
-          <div><span className="wl-network__dot wl-network__dot--drop" /><span>Price drops</span><strong>{priceDrops}</strong></div>
-          <div><span className="wl-network__dot wl-network__dot--free" /><span>Free now</span><strong>{freeNow}</strong></div>
-        </div>
-      </div>
-
-      {view === "personal" && authToken && (
-        <NotificationPreferencesPanel
-          authToken={authToken}
-          onAuthenticationRequired={onAuthenticationRequired}
-          onTokenChanged={onTokenChanged}
-        />
-      )}
-
+    <details className={styles.alertWorkspace}>
+      <summary>Alerts, tracked stores and notifications</summary>
+      <div className={styles.alertWorkspaceBody}>
+        <p>{active} active · {wishlistItems.length - active} paused · {reached} verified targets reached</p>
+        <section aria-labelledby="wishlist-store-summary-title">
+          <h3 id="wishlist-store-summary-title">Tracked stores</h3>
+          {stores.size ? <ul className={styles.trackedStores}>
+            {[...stores].map(([store, count]) => <li key={store}>{store} <strong>{count}</strong></li>)}
+          </ul> : <p>Stores appear when you save games.</p>}
+        </section>
       <section className="wl-alert-history" aria-labelledby="wishlist-alert-history-title">
         <div className="wl-alert-history__header">
           <span id="wishlist-alert-history-title">Recent alert events</span>
@@ -699,34 +631,6 @@ function WishlistAlertPanel({
           )}
         </div>
 
-        {view === "checking" && (
-          <UxStatePanel
-            className="ux-state--compact wl-alert-history__empty"
-            description={<>Waiting for the account session and recent alert events.<UxSkeleton lines={2} /></>}
-            role="status"
-            title="Loading alert history"
-            tone="loading"
-          />
-        )}
-        {view === "public" && (
-          <UxStatePanel
-            className="ux-state--compact wl-alert-history__empty"
-            description="Alert history belongs to a personal account and is not included in the public preview."
-            title="Sign in to view alert history"
-            tone="auth"
-          >
-            <Link className="ux-state__action" href="/login?returnTo=%2Fwishlist">Sign in</Link>
-          </UxStatePanel>
-        )}
-        {view === "offline" && (
-          <UxStatePanel
-            className="ux-state--compact wl-alert-history__empty"
-            description="The account wishlist service could not be reached. Separate public preview items remain available, but they do not include personal alert history."
-            role="status"
-            title="Alert history unavailable"
-            tone="unavailable"
-          />
-        )}
         {view === "personal" && alertEventsMessage && (
           <UxStatePanel
             className="ux-state--compact wl-alert-history__empty wl-alert-history__empty--warning"
@@ -763,8 +667,22 @@ function WishlistAlertPanel({
                 </div>
                 <p>{event.message}</p>
                 <div className="wl-alert-history__prices">
-                  <span>Current <strong>{event.currentPrice}</strong></span>
-                  <span>Target <strong>{event.targetPrice}</strong></span>
+                  <span>Target configured <strong>{event.targetPrice}</strong></span>
+                  <span>
+                    {isVerifiedObservationSource(event.observationSource) ? "Observed" : "Price at evaluation"}{" "}
+                    <strong>{event.currentPrice}</strong>
+                    {event.observationSource ? ` (${priceHistorySourceLabel(event.observationSource)})` : " (unverified)"}
+                  </span>
+                </div>
+                <div className="wl-alert-history__lifecycle">
+                  <span>Event persisted #{event.id}</span>
+                  <span>
+                    {event.deliveryStatus === "delivered" ? "Email accepted by the mail provider"
+                      : event.deliveryStatus === "pending" ? "Email queued"
+                      : event.deliveryStatus === "processing" ? "Email handoff in progress"
+                      : event.deliveryStatus === "failed" ? "Email delivery unconfirmed"
+                      : "Delivery: Not sent (persisted alert event only)"}
+                  </span>
                 </div>
                 <time className="wl-alert-history__meta" dateTime={event.createdAt}>
                   {formatAlertEventTime(event.createdAt)}
@@ -775,214 +693,20 @@ function WishlistAlertPanel({
         )}
       </section>
 
-      <div className="wl-network__stores">
-        <div className="wl-network__section-label"><span>Tracked stores</span><strong>{storeCounts.length}</strong></div>
-        <div className="wl-network__store-rows">
-          {storeCounts.map((store) => (
-            <div key={store.store}>
-              <span>{store.store}</span>
-              <div><span className={`wl-network__store-fill wl-network__store-fill--${store.tone}`} style={{ width: `${(store.count / maxStoreCount) * 100}%` }} /></div>
-              <strong>{store.count}</strong>
-            </div>
-          ))}
-        </div>
+        {authToken ? (
+          <NotificationPreferencesPanel
+            authToken={authToken}
+            onAuthenticationRequired={onAuthenticationRequired}
+            onTokenChanged={onTokenChanged}
+          />
+        ) : null}
       </div>
-    </aside>
-  );
-}
-
-function NotificationPreferencesPanel({
-  authToken,
-  onAuthenticationRequired,
-  onTokenChanged,
-}: {
-  authToken: string;
-  onAuthenticationRequired: () => void;
-  onTokenChanged: (token: string) => void;
-}) {
-  const [loadState, setLoadState] = useState<NotificationPreferenceLoadState>("idle");
-  const [savedPreferences, setSavedPreferences] =
-    useState<NotificationPreferences | null>(null);
-  const [draftPreferences, setDraftPreferences] =
-    useState<NotificationPreferences | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [message, setMessage] = useState<ItemMessage | null>(null);
-  const [retryKey, setRetryKey] = useState(0);
-
-  useEffect(() => {
-    let active = true;
-
-    async function loadPreferences() {
-      setLoadState("loading");
-      setMessage(null);
-
-      try {
-        const result = await withNotificationPreferenceAuthRetry(
-          authToken,
-          getMyNotificationPreferences,
-        );
-        if (!active) return;
-        onTokenChanged(result.token);
-        setSavedPreferences(result.value);
-        setDraftPreferences(result.value);
-        setLoadState("ready");
-      } catch (error) {
-        if (!active) return;
-        const details = normalizeNotificationPreferenceError(error);
-        if (details.status === 401) {
-          onAuthenticationRequired();
-          return;
-        }
-        setLoadState("error");
-        setMessage({
-          kind: "error",
-          text: details.message,
-          requestId: details.requestId,
-        });
-      }
-    }
-
-    void loadPreferences();
-    return () => {
-      active = false;
-    };
-  }, [authToken, onAuthenticationRequired, onTokenChanged, retryKey]);
-
-  const hasChanges = Boolean(draftPreferences && savedPreferences
-    && notificationPreferenceFields.some(
-      (field) => draftPreferences[field.key] !== savedPreferences[field.key],
-    ));
-
-  async function savePreferences(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!draftPreferences || !hasChanges || isSaving) return;
-
-    setIsSaving(true);
-    setMessage(null);
-    try {
-      const result = await withNotificationPreferenceAuthRetry(
-        authToken,
-        (activeToken) => updateMyNotificationPreferences(
-          activeToken,
-          draftPreferences,
-        ),
-      );
-      onTokenChanged(result.token);
-      setSavedPreferences(result.value);
-      setDraftPreferences(result.value);
-      setMessage({ kind: "success", text: "Preferences saved to your account." });
-    } catch (error) {
-      const details = normalizeNotificationPreferenceError(error);
-      if (details.status === 401) {
-        onAuthenticationRequired();
-        return;
-      }
-      setMessage({
-        kind: "error",
-        text: details.message,
-        requestId: details.requestId,
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  return (
-    <section className="wl-notification-preferences" id="notification-preferences" aria-labelledby="wishlist-notification-preferences-title">
-      <div className="wl-notification-preferences__header">
-        <div>
-          <span>Account controls</span>
-          <strong id="wishlist-notification-preferences-title">Notification preferences</strong>
-        </div>
-        <span className="wl-notification-preferences__badge">Account</span>
-      </div>
-
-      {loadState === "loading" && (
-        <UxStatePanel
-          className="ux-state--compact wl-notification-preferences__state"
-          description={<>Waiting for notification preferences stored with this account.<UxSkeleton lines={3} /></>}
-          role="status"
-          title="Loading notification preferences"
-          tone="loading"
-        />
-      )}
-
-      {loadState === "error" && (
-        <UxStatePanel
-          className="ux-state--compact wl-notification-preferences__error"
-          description={(
-            <>
-              {message?.text || "The account preference route could not be reached."} Wishlist items and alert settings remain available. Retry preferences starts one manual request.
-              <RequestIdSupportText requestId={message?.requestId} />
-            </>
-          )}
-          role="alert"
-          title="Notification preferences unavailable"
-          tone="unavailable"
-        >
-          <button className="ux-state__action" type="button" onClick={() => setRetryKey((current) => current + 1)}>
-            Retry preferences
-          </button>
-        </UxStatePanel>
-      )}
-
-      {loadState === "ready" && draftPreferences && (
-        <form aria-busy={isSaving} onSubmit={savePreferences}>
-          <div className="wl-notification-preferences__rows">
-            {notificationPreferenceFields.map((field) => (
-              <label key={field.key}>
-                <span className="wl-notification-preferences__copy">
-                  <strong>{field.label}</strong>
-                  <small>{field.description}</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={draftPreferences[field.key]}
-                  disabled={isSaving}
-                  onChange={(event) => {
-                    setDraftPreferences((current) => current
-                      ? { ...current, [field.key]: event.target.checked }
-                      : current);
-                    setMessage(null);
-                  }}
-                />
-                <span className="wl-notification-preferences__toggle" aria-hidden="true">
-                  <span />
-                </span>
-              </label>
-            ))}
-          </div>
-
-          <p className="wl-notification-preferences__notice">
-            These controls save notification intent only. Email delivery is unavailable
-            until local SMTP and a recipient workflow are configured; durable retries are not implemented.
-          </p>
-
-          <div className="wl-notification-preferences__actions">
-            <span
-              className={message?.kind === "error"
-                ? "wl-notification-preferences__message wl-notification-preferences__message--error"
-                : message?.kind === "success"
-                  ? "wl-notification-preferences__message wl-notification-preferences__message--success"
-                  : "wl-notification-preferences__message"}
-              role={message?.kind === "error" ? "alert" : isSaving || message ? "status" : undefined}
-            >
-              {isSaving ? "Saving preferences to your account…" : message?.text || "Changes are saved only when you use Save."}
-              {message?.kind === "error" ? (
-                <RequestIdSupportText requestId={message.requestId} />
-              ) : null}
-            </span>
-            <button type="submit" disabled={!hasChanges || isSaving}>
-              {isSaving ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </form>
-      )}
-    </section>
+    </details>
   );
 }
 
 export default function WishlistExplorer({ wishlistItems, source }: WishlistResult) {
+  const consumerSessionRevision = readAuthSessionRevision();
   const [activeFilter, setActiveFilter] = useState<WishlistFilter>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [view, setView] = useState<WishlistView>("checking");
@@ -999,7 +723,58 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
   const [itemMessages, setItemMessages] = useState<Record<number, ItemMessage>>({});
   const [refreshKey, setRefreshKey] = useState(0);
   const [personalWishlistRevision, setPersonalWishlistRevision] = useState(0);
+  const [isRefreshingPrices, setIsRefreshingPrices] = useState(false);
+  const [refreshNextCursor, setRefreshNextCursor] = useState<number | null>(null);
   const alertEventsRequestVersion = useRef(0);
+  const wishlistGridRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const filterRef = useRef<HTMLElement>(null);
+  const [addDialog, setAddDialog] = useState<{ trigger: HTMLButtonElement; revision: number } | null>(null);
+  const [openDialogItemId, setOpenDialogItemId] = useState<number | null>(null);
+  const [addSubmitting, setAddSubmitting] = useState(false);
+  const [addOperationMessage, setAddOperationMessage] = useState<
+    (AddWishlistItemFormMessage & { retryPayload?: AddWishlistItemPayload }) | null
+  >(null);
+  const addPendingRef = useRef<{ sessionRevision: number; owner: object } | null>(null);
+  const addDialogOpenRef = useRef(false);
+  const handleCardDialogOpenChange = useCallback((itemId: number, open: boolean) => {
+    setOpenDialogItemId((current) => {
+      if (open) return itemId;
+      return current === itemId ? null : current;
+    });
+    if (!open) {
+      setItemMessages((current) => {
+        const existing = current[itemId];
+        if (!existing || existing.kind !== "success") return current;
+        const next = { ...current };
+        delete next[itemId];
+        return next;
+      });
+    }
+  }, []);
+  const pendingDeleteFocus = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const restore = pendingDeleteFocus.current;
+    pendingDeleteFocus.current = null;
+    restore?.();
+  });
+  const mutationOwners = useRef(new Map<string, object>());
+  const refreshOwnerRef = useRef<object | null>(null);
+  // Successful mutations invalidate snapshots captured before their completion.
+  const wishlistDataGeneration = useRef(0);
+  const consumerLifetimeRef = useRef({ active: false });
+  const consumerLifetime = consumerLifetimeRef.current;
+
+  useEffect(() => {
+    const lifetime = { active: true };
+    consumerLifetimeRef.current = lifetime;
+    return () => {
+      lifetime.active = false;
+      refreshOwnerRef.current = null;
+      pendingDeleteFocus.current?.();
+      pendingDeleteFocus.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1037,6 +812,15 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         setServiceMessage(null);
         setOperationMessage(null);
         setItemMessages({});
+        setOpenDialogItemId(null);
+        setAddDialog(null);
+        addDialogOpenRef.current = false;
+        addPendingRef.current = null;
+        setAddSubmitting(false);
+        setAddOperationMessage(null);
+        setRefreshNextCursor(null);
+        refreshOwnerRef.current = null;
+        setIsRefreshingPrices(false);
         setView("public");
         return;
       }
@@ -1049,12 +833,32 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       setAlertEventsLoading(true);
       setView("checking");
 
+      const sessionRevision = readAuthSessionRevision();
+      const dataGeneration = wishlistDataGeneration.current;
       const eventRequestVersion = ++alertEventsRequestVersion.current;
+      const isCurrentSnapshot = () => active && currentVersion === requestVersion
+        && dataGeneration === wishlistDataGeneration.current;
       const [wishlistResult, alertEventsResult] = await Promise.allSettled([
-        withWishlistAuthRetry(token, getMyWishlist),
-        withWishlistAuthRetry(token, getMyWishlistAlertEvents),
+        requestCurrentWishlistSnapshot(token, getMyWishlist, isCurrentSnapshot),
+        requestCurrentWishlistSnapshot(
+          token, getMyWishlistAlertEvents,
+          () => isCurrentSnapshot() && eventRequestVersion === alertEventsRequestVersion.current,
+        ),
       ]);
       if (!active || currentVersion !== requestVersion) return;
+
+      if (sessionRevision !== readAuthSessionRevision()) return;
+      if (isCurrentSnapshot() && [wishlistResult,
+        ...(eventRequestVersion === alertEventsRequestVersion.current ? [alertEventsResult] : []),
+      ].some((result) => result.status === "rejected" && isAuthSessionInvalidatedError(result.reason))) return;
+
+      if (dataGeneration !== wishlistDataGeneration.current) {
+        if (eventRequestVersion === alertEventsRequestVersion.current) {
+          setAlertEventsLoading(false);
+        }
+        setView("personal");
+        return;
+      }
 
       if (wishlistResult.status === "rejected") {
         const details = protectedWishlistError(wishlistResult.reason);
@@ -1076,7 +880,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         return;
       }
 
-      if (alertEventsResult.status === "rejected") {
+      if (eventRequestVersion === alertEventsRequestVersion.current && alertEventsResult.status === "rejected") {
         const details = protectedWishlistError(alertEventsResult.reason);
 
         if (details.status === 401) {
@@ -1094,7 +898,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         setAlertEventsMessage(
           "Alert history could not be loaded. Your wishlist is still available.",
         );
-      } else if (eventRequestVersion === alertEventsRequestVersion.current) {
+      } else if (alertEventsResult.status === "fulfilled" && eventRequestVersion === alertEventsRequestVersion.current) {
         setAlertEvents(alertEventsResult.value.value);
         setAlertEventsMessage(null);
       }
@@ -1110,11 +914,27 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       setAlerts(alertsFor(wishlistResult.value.value));
       setOperationMessage(null);
       setItemMessages({});
+      setOpenDialogItemId(null);
+      setAddDialog(null);
+      addDialogOpenRef.current = false;
+      addPendingRef.current = null;
+      setAddSubmitting(false);
+      setAddOperationMessage(null);
+      setRefreshNextCursor(null);
       setPersonalWishlistRevision((current) => current + 1);
       setView("personal");
     }
 
     function handleAuthChange() {
+      refreshOwnerRef.current = null;
+      addPendingRef.current = null;
+      setAddSubmitting(false);
+      setAddOperationMessage(null);
+      setAddDialog(null);
+      addDialogOpenRef.current = false;
+      setOpenDialogItemId(null);
+      setIsRefreshingPrices(false);
+      setRefreshNextCursor(null);
       void refreshWishlist();
     }
 
@@ -1124,6 +944,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
 
     return () => {
       active = false;
+      alertEventsRequestVersion.current += 1;
       window.removeEventListener("storage", handleAuthChange);
       window.removeEventListener(AUTH_STATE_EVENT, handleAuthChange);
     };
@@ -1154,6 +975,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
   }
 
   const handleAuthenticationRequired = useCallback(() => {
+    if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) return;
     alertEventsRequestVersion.current += 1;
     clearAuthToken();
     setAuthToken(null);
@@ -1166,20 +988,28 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
     setItemMessages({});
     setServiceMessage("Please sign in again.");
     setView("public");
-  }, [wishlistItems]);
+  }, [consumerLifetime, consumerSessionRevision, wishlistItems]);
 
   async function refreshAlertEvents(token: string) {
+    if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) return;
+    const sessionRevision = readAuthSessionRevision();
     const requestVersion = ++alertEventsRequestVersion.current;
+    const dataGeneration = wishlistDataGeneration.current;
+    const isCurrentSnapshot = () => consumerLifetime.active
+      && sessionRevision === readAuthSessionRevision() && requestVersion === alertEventsRequestVersion.current
+      && dataGeneration === wishlistDataGeneration.current;
     setAlertEventsLoading(true);
     setAlertEventsMessage(null);
 
     try {
-      const result = await withWishlistAuthRetry(token, getMyWishlistAlertEvents);
-      if (requestVersion !== alertEventsRequestVersion.current) return;
+      const result = await requestCurrentWishlistSnapshot(token, getMyWishlistAlertEvents, isCurrentSnapshot);
+      if (!isCurrentSnapshot()) return;
+      assertAuthSessionRevision(result.sessionRevision);
       setAuthToken(result.token);
       setAlertEvents(result.value);
     } catch (error) {
-      if (requestVersion !== alertEventsRequestVersion.current) return;
+      if (!isCurrentSnapshot()) return;
+      if (isAuthSessionInvalidatedError(error) || sessionRevision !== readAuthSessionRevision()) return;
       const details = protectedWishlistError(error);
       if (details.status === 401) {
         handleAuthenticationRequired();
@@ -1189,15 +1019,26 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         );
       }
     } finally {
-      if (requestVersion === alertEventsRequestVersion.current) {
+      if (isCurrentSnapshot()) {
         setAlertEventsLoading(false);
       }
     }
   }
 
   function handleItemAdded(item: WishlistItem) {
-    setPersonalItems((current) => [item, ...current]);
+    if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) return;
+    wishlistDataGeneration.current += 1;
+    setPersonalItems((current) => {
+      const existingIndex = current.findIndex((candidate) => candidate.id === item.id);
+      if (existingIndex === -1) return [item, ...current];
+
+      return current.flatMap((candidate, index) => {
+        if (candidate.id !== item.id) return [candidate];
+        return index === existingIndex ? [item] : [];
+      });
+    });
     setAlerts((current) => ({ ...current, [item.id]: item.alertActive }));
+    setView("personal");
     setOperationMessage(null);
     setItemMessages((current) => {
       const next = { ...current };
@@ -1205,7 +1046,75 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       return next;
     });
     resetFilters();
-    if (authToken) void refreshAlertEvents(authToken);
+    const activeToken = readAuthToken();
+    if (activeToken) void refreshAlertEvents(activeToken);
+  }
+
+  async function handleAddItem(payload: AddWishlistItemPayload): Promise<AddWishlistItemSubmissionResult> {
+    const sessionRevision = consumerSessionRevision;
+    const startingToken = readAuthToken() ?? authToken;
+    // Guard: block duplicate in-flight submissions or stale sessions.
+    if (!consumerLifetime.active || sessionRevision !== readAuthSessionRevision() || !startingToken || addPendingRef.current) {
+      return { ok: false, ignored: true };
+    }
+    const owner = {};
+    const isCurrent = () => consumerLifetime.active && sessionRevision === readAuthSessionRevision()
+      && Boolean(readAuthToken()) && addPendingRef.current?.owner === owner;
+    addPendingRef.current = { sessionRevision, owner };
+    setAddSubmitting(true);
+    setAddOperationMessage(null);
+    setOperationMessage(null);
+
+    try {
+      const result = await withWishlistAuthRetry(
+        startingToken,
+        (activeToken) => addMyWishlistItem(activeToken, payload),
+        { sessionRevision, isCurrent },
+      );
+      if (!isCurrent()) return { ok: false, ignored: true };
+      assertAuthSessionRevision(result.sessionRevision);
+      if (consumerLifetime.active && consumerSessionRevision === readAuthSessionRevision()) {
+        setAuthToken(result.token);
+      }
+      handleItemAdded(result.value);
+      if (addDialogOpenRef.current) {
+        setAddOperationMessage({
+          tone: "success",
+          text: `${result.value.title} is now stored in this account’s personal wishlist.`,
+        });
+      } else {
+        setAddOperationMessage(null);
+        setOperationMessage({
+          kind: "success",
+          text: `${result.value.title} was added to your personal wishlist.`,
+        });
+      }
+      return { ok: true, item: result.value };
+    } catch (error) {
+      if (!consumerLifetime.active || isAuthSessionInvalidatedError(error) || sessionRevision !== readAuthSessionRevision()
+        || addPendingRef.current?.owner !== owner) {
+        return { ok: false, ignored: true };
+      }
+      const details = protectedWishlistError(error);
+      if (details.status === 401) {
+        handleAuthenticationRequired();
+        return { ok: false, ignored: true };
+      }
+      setAddOperationMessage({
+        tone: "error",
+        text: details.message,
+        requestId: details.requestId,
+        retryPayload: payload,
+      });
+      return { ok: false };
+    } finally {
+      if (addPendingRef.current?.owner === owner) {
+        addPendingRef.current = null;
+        if (consumerLifetime.active && sessionRevision === readAuthSessionRevision()) {
+          setAddSubmitting(false);
+        }
+      }
+    }
   }
 
   async function handleAlertUpdate(
@@ -1213,8 +1122,16 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
     payload: UpdateWishlistAlertPayload,
     successMessage: string,
   ) {
+    const sessionRevision = consumerSessionRevision;
+    const operationKey = `${sessionRevision}:update:${item.id}`;
+    if (!consumerLifetime.active || sessionRevision !== readAuthSessionRevision()
+      || mutationOwners.current.has(operationKey)) return;
+    const owner = {};
+    const isCurrent = () => consumerLifetime.active && sessionRevision === readAuthSessionRevision()
+      && mutationOwners.current.get(operationKey) === owner;
     if (view !== "personal" || !authToken || updatingIds.has(item.id)) return;
 
+    mutationOwners.current.set(operationKey, owner);
     setUpdatingIds((current) => new Set(current).add(item.id));
     setItemMessages((current) => {
       const next = { ...current };
@@ -1226,18 +1143,24 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       const result = await withWishlistAuthRetry(
         authToken,
         (activeToken) => updateMyWishlistAlert(activeToken, item.id, payload),
+        { sessionRevision, isCurrent },
       );
+      assertAuthSessionRevision(result.sessionRevision);
+      if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) return;
       const updatedItem = result.value;
+      wishlistDataGeneration.current += 1;
       setAuthToken(result.token);
       setPersonalItems((current) => current.map((candidate) =>
         candidate.id === updatedItem.id ? updatedItem : candidate));
       setAlerts((current) => ({ ...current, [updatedItem.id]: updatedItem.alertActive }));
+      setView("personal");
       setItemMessages((current) => ({
         ...current,
-        [updatedItem.id]: { kind: "success", text: successMessage },
+        [updatedItem.id]: { kind: "success", text: successMessage, itemId: updatedItem.id, itemTitle: updatedItem.title },
       }));
       void refreshAlertEvents(result.token);
     } catch (error) {
+      if (!consumerLifetime.active || isAuthSessionInvalidatedError(error) || sessionRevision !== readAuthSessionRevision()) return;
       const details = protectedWishlistError(error);
       if (details.status === 401) {
         handleAuthenticationRequired();
@@ -1248,21 +1171,50 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
             kind: "error",
             text: details.message,
             requestId: details.requestId,
+            itemId: item.id,
+            itemTitle: item.title,
+            retryLabel: "Retry alert update",
+            retry: () => void handleAlertUpdate(item, payload, successMessage),
           },
         }));
       }
     } finally {
-      setUpdatingIds((current) => {
-        const next = new Set(current);
-        next.delete(item.id);
-        return next;
-      });
+      if (isCurrent()) {
+        setUpdatingIds((current) => {
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        });
+      }
+      if (mutationOwners.current.get(operationKey) === owner) mutationOwners.current.delete(operationKey);
     }
   }
 
-  async function handleDelete(item: WishlistItem) {
+  async function handleDelete(item: WishlistItem, button?: HTMLButtonElement) {
+    const sessionRevision = consumerSessionRevision;
+    const operationKey = `${sessionRevision}:delete:${item.id}`;
+    if (!consumerLifetime.active || sessionRevision !== readAuthSessionRevision()
+      || mutationOwners.current.has(operationKey)) return;
+    const owner = {};
+    const isCurrent = () => consumerLifetime.active && sessionRevision === readAuthSessionRevision()
+      && mutationOwners.current.get(operationKey) === owner;
     if (view !== "personal" || !authToken || deletingIds.has(item.id)) return;
 
+    const gridCardButton = wishlistGridRef.current?.querySelector?.<HTMLButtonElement>(`.wl-card__manage[data-wishlist-item-id="${item.id}"]`) ?? null;
+    const focusedButton = button && document.activeElement === button
+      ? button
+      : (button && !button.isConnected && gridCardButton ? gridCardButton : null);
+    const cardButton = focusedButton?.closest?.("article")?.querySelector<HTMLButtonElement>(".wl-card__manage") ?? gridCardButton;
+    const visibleButtons = Array.from(wishlistGridRef.current?.querySelectorAll?.<HTMLButtonElement>(".wl-card__manage") ?? []);
+    const focusIndex = cardButton ? visibleButtons.indexOf(cardButton) : -1;
+    let focusMoved = false;
+    let focusQueued = false;
+    const trackFocus = (event: FocusEvent) => {
+      if (event.target !== focusedButton && event.target !== cardButton) focusMoved = true;
+    };
+    if (focusedButton) document.addEventListener("focusin", trackFocus);
+
+    mutationOwners.current.set(operationKey, owner);
     setDeletingIds((current) => new Set(current).add(item.id));
     setOperationMessage(null);
 
@@ -1270,9 +1222,31 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       const result = await withWishlistAuthRetry(
         authToken,
         (activeToken) => deleteMyWishlistItem(activeToken, item.id),
+        { sessionRevision, isCurrent },
       );
+      assertAuthSessionRevision(result.sessionRevision);
+      if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) return;
+      if (focusedButton) {
+        focusQueued = true;
+        pendingDeleteFocus.current = () => {
+          document.removeEventListener("focusin", trackFocus);
+          if (focusMoved || !consumerLifetime.active || sessionRevision !== readAuthSessionRevision()
+            || (document.activeElement !== document.body && document.activeElement !== focusedButton && document.activeElement !== cardButton)) return;
+          const candidates = Array.from(wishlistGridRef.current?.querySelectorAll<HTMLButtonElement>(".wl-card__manage") ?? [])
+            .filter((candidate) => !candidate.disabled && candidate.getAttribute("aria-disabled") !== "true" && candidate.checkVisibility({ visibilityProperty: true }));
+          const adjacent = candidates[Math.min(Math.max(focusIndex, 0), candidates.length - 1)];
+          const fallback = document.querySelector<HTMLButtonElement>("#wishlist-add-game");
+          const target = adjacent ?? fallback;
+          if (target?.isConnected && !target.disabled && target.checkVisibility({ visibilityProperty: true })) target.focus();
+        };
+      }
+      wishlistDataGeneration.current += 1;
+      // Deletion retires pending history without starting another request.
+      alertEventsRequestVersion.current += 1;
+      setAlertEventsLoading(false);
       setAuthToken(result.token);
       setPersonalItems((current) => current.filter((candidate) => candidate.id !== item.id));
+      setView("personal");
       setAlerts((current) => {
         const next = { ...current };
         delete next[item.id];
@@ -1285,6 +1259,7 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
       });
       setOperationMessage({ kind: "success", text: `${item.title} was removed from your personal wishlist.` });
     } catch (error) {
+      if (!consumerLifetime.active || isAuthSessionInvalidatedError(error) || sessionRevision !== readAuthSessionRevision()) return;
       const details = protectedWishlistError(error);
       if (details.status === 401) {
         handleAuthenticationRequired();
@@ -1292,218 +1267,428 @@ export default function WishlistExplorer({ wishlistItems, source }: WishlistResu
         setOperationMessage({
           kind: "error",
           text: `${details.message} The item was not removed.`,
+          ...(button ? { itemId: item.id } : {}),
+          itemTitle: item.title,
+          requestId: details.requestId,
+          retryLabel: "Retry removal",
+          retry: () => void handleDelete(item, button),
+        });
+      }
+    } finally {
+      if (focusedButton && !focusQueued) document.removeEventListener("focusin", trackFocus);
+      if (isCurrent()) {
+        setDeletingIds((current) => {
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        });
+      }
+      if (mutationOwners.current.get(operationKey) === owner) mutationOwners.current.delete(operationKey);
+    }
+  }
+
+  async function handleRefreshPrices(cursorOverride?: number | null) {
+    const lifetime = consumerLifetimeRef.current;
+    const sessionRevision = consumerSessionRevision;
+    if (
+      !lifetime.active ||
+      sessionRevision !== readAuthSessionRevision() ||
+      !authToken ||
+      view !== "personal" ||
+      isRefreshingPrices
+    ) {
+      return;
+    }
+
+    const opOwner = {};
+    refreshOwnerRef.current = opOwner;
+    const dataGenerationAtStart = wishlistDataGeneration.current;
+    const activeCursor = cursorOverride !== undefined ? cursorOverride : refreshNextCursor;
+    const isCurrent = () =>
+      lifetime.active &&
+      refreshOwnerRef.current === opOwner &&
+      sessionRevision === readAuthSessionRevision();
+    const isCurrentDataset = () =>
+      isCurrent() && dataGenerationAtStart === wishlistDataGeneration.current;
+
+    setIsRefreshingPrices(true);
+    setOperationMessage(null);
+    try {
+      const result = await withWishlistAuthRetry(
+        authToken,
+        (activeToken) => refreshMyWishlistPrices(activeToken, activeCursor),
+        { sessionRevision, isCurrent: isCurrentDataset },
+      );
+      if (!isCurrentDataset()) return;
+      wishlistDataGeneration.current += 1;
+      setAuthToken(result.token);
+      setPersonalItems(result.value.items);
+      setAlerts(alertsFor(result.value.items));
+      setPersonalWishlistRevision((current) => current + 1);
+      setRefreshNextCursor(
+        result.value.hasMore && result.value.nextCursor
+          ? result.value.nextCursor
+          : null,
+      );
+      setView("personal");
+
+      if (result.value.targetReachedEventsCreated > 0) {
+        const eventRequestVersion = ++alertEventsRequestVersion.current;
+        try {
+          const eventsResult = await withWishlistAuthRetry(
+            result.token,
+            (activeToken) => getMyWishlistAlertEvents(activeToken),
+            {
+              sessionRevision,
+              isCurrent: () =>
+                isCurrent() && eventRequestVersion === alertEventsRequestVersion.current,
+            },
+          );
+          if (isCurrent() && eventRequestVersion === alertEventsRequestVersion.current) {
+            setAuthToken(eventsResult.token);
+            setAlertEvents(eventsResult.value);
+            setAlertEventsMessage(null);
+          }
+        } catch {
+          // Personal items already refreshed; alert event reload stays non-fatal.
+        }
+      }
+
+      const summary = result.value;
+      const parts = [
+        `${summary.scannedItems} scanned`,
+        `${summary.matchedItems} matched`,
+        `${summary.updatedItems} updated`,
+        `${summary.observationsRecorded} price observation${summary.observationsRecorded === 1 ? "" : "s"} recorded`,
+        `${summary.targetReachedEventsCreated} new alert event${summary.targetReachedEventsCreated === 1 ? "" : "s"}`,
+      ];
+      if (summary.unavailableItems > 0) {
+        parts.push(`${summary.unavailableItems} unavailable (previous prices retained)`);
+      }
+      if (summary.hasMore && summary.nextCursor) {
+        parts.push("more items available in next batch");
+      }
+      setOperationMessage({
+        kind: summary.provider === "disabled" ? "error" : "success",
+        text: `${summary.provider === "disabled" ? "Price provider disabled" : summary.unavailableItems > 0 ? "Partial live price check" : "Live price check"} (${summary.provider}, ${summary.currency}): ${parts.join(", ")}.`,
+      });
+    } catch (error) {
+      if (
+        !isCurrentDataset() ||
+        isAuthSessionInvalidatedError(error) ||
+        sessionRevision !== readAuthSessionRevision()
+      ) {
+        return;
+      }
+      const details = protectedWishlistError(error);
+      if (details.status === 401) {
+        handleAuthenticationRequired();
+      } else {
+        setOperationMessage({
+          kind: "error",
+          text: details.message,
           requestId: details.requestId,
         });
       }
     } finally {
-      setDeletingIds((current) => {
-        const next = new Set(current);
-        next.delete(item.id);
-        return next;
-      });
+      if (refreshOwnerRef.current === opOwner) {
+        refreshOwnerRef.current = null;
+      }
+      if (lifetime.active && sessionRevision === readAuthSessionRevision()) {
+        setIsRefreshingPrices(false);
+      }
     }
   }
 
-  const priceDropCount = displayedItems.filter((item) => item.status === "price-drop").length;
-  const freeCount = displayedItems.filter((item) => item.status === "free-now").length;
   const isPersonal = view === "personal";
-  const heroTag = isPersonal ? "Personal wishlist" : view === "offline" ? "Wishlist service offline" : "Public wishlist preview";
-  const heroCopy = isPersonal
-    ? "See backend-computed alert status and recent target events while managing alert settings. Notification delivery is planned for later."
-    : view === "offline"
-      ? "The personal wishlist service is unavailable, so the separate public preview remains visible for local review."
-      : "Explore the public wishlist preview. Sign in to manage a wishlist stored with your NEXORA account.";
+  const stats = wishlistWorkspaceStats(displayedItems, isPersonal);
+  const addIsOpen = Boolean(isPersonal && authToken && addDialog?.revision === consumerSessionRevision);
+
+  useEffect(() => {
+    addDialogOpenRef.current = addIsOpen;
+  }, [addIsOpen]);
+
+  function openAdd(trigger: HTMLButtonElement) {
+    addDialogOpenRef.current = true;
+    if (!addPendingRef.current) setAddOperationMessage(null);
+    setAddDialog({ trigger, revision: consumerSessionRevision });
+  }
+
+  function closeAdd() {
+    addDialogOpenRef.current = false;
+    setAddDialog(null);
+    setAddOperationMessage((current) => (current?.tone === "success" ? null : current));
+  }
+
+  function queueWorkspaceFocus(itemId?: number) {
+    pendingDeleteFocus.current = () => {
+      const manageTarget = itemId !== undefined
+        ? wishlistGridRef.current?.querySelector<HTMLButtonElement>(`.wl-card__manage[data-wishlist-item-id="${itemId}"]`)
+        : null;
+      const target = manageTarget?.isConnected && manageTarget.checkVisibility({ visibilityProperty: true })
+        ? manageTarget
+        : document.querySelector<HTMLButtonElement>("#wishlist-add-game") ?? searchRef.current;
+      if (target?.isConnected && !("disabled" in target && target.disabled) && target.checkVisibility({ visibilityProperty: true })) {
+        target.focus();
+      }
+    };
+  }
 
   return (
     <>
-      <section className="wl-hero" aria-labelledby="wishlist-title">
-        <div className="wl-hero__orb wl-hero__orb--orange" />
-        <div className="wl-hero__orb wl-hero__orb--blue" />
-        <div className="wl-hero__scanlines" />
-        <div className="wl-hero__content">
-          <div className="wl-hero__copy">
-            <div className="wl-hero__tag"><span aria-hidden="true" /> {heroTag}</div>
-            <h1 id="wishlist-title">
-              <span className="page-title-emoji" aria-hidden="true">📋</span>
-              <span>Smart Wishlist Control</span>
-            </h1>
-            <p>{heroCopy}</p>
-          </div>
-          <div className="wl-hero__stats" aria-label="Wishlist summary">
-            <div><strong>{displayedItems.length}</strong><span>Wishlist items</span></div>
-            <div><strong>{priceDropCount}</strong><span>Price drops</span></div>
-            <div><strong>{freeCount}</strong><span>Free listings</span></div>
-            <div className="wl-hero__protected"><strong aria-hidden="true">{isPersonal ? "🔐" : "👁️"}</strong><span>{isPersonal ? "Account" : "Preview"}</span></div>
-          </div>
-        </div>
-      </section>
-
-      <section
-        className={`wl-access-banner wl-access-banner--${view}`}
-        role={view === "checking" || view === "offline" ? "status" : undefined}
-        aria-atomic={view === "checking" || view === "offline" ? true : undefined}
-      >
+      <header className={styles.hero} aria-labelledby="wishlist-title">
         <div>
-          <strong>
-            {isPersonal ? "Personal wishlist" : view === "offline" ? "Personal wishlist unavailable — showing public preview" : view === "checking" ? "Loading your personal wishlist" : "Public wishlist preview"}
-          </strong>
-          <span>
-            {isPersonal
-              ? "Alert settings, computed evaluations, and recent history update with your account. The public demo wishlist remains the page fallback."
-              : view === "offline"
-                ? serviceMessage || "Cannot reach the NEXORA wishlist service."
-                : view === "checking"
-                  ? "The public preview remains available while NEXORA waits for the local session and account wishlist response."
-                  : serviceMessage || "Sign in to manage your personal wishlist."}
-          </span>
+          <p className={styles.eyebrow}><span aria-hidden="true" />Price intelligence workspace</p>
+          <h1 id="wishlist-title">{isPersonal ? "My " : ""}<span>Wishlist</span>{view === "public" || view === "offline" ? " Preview" : ""}</h1>
+          <p className={styles.lede}>{isPersonal
+            ? "Track prices, set alerts and find the right time to buy."
+            : view === "checking" ? "Checking your wishlist session…" : "Explore a sample collection and see how price tracking works."}</p>
         </div>
-        {view === "public" && (
-          <nav className="wl-access-banner__actions" aria-label="Wishlist account actions">
-            <Link href="/login?returnTo=%2Fwishlist">Sign in</Link>
-            <Link href="/register?returnTo=%2Fwishlist">Register</Link>
-          </nav>
-        )}
-        {view === "offline" && (
-          <button type="button" onClick={() => setRefreshKey((current) => current + 1)}>Retry personal wishlist</button>
-        )}
-      </section>
+        {view !== "checking" ? (
+          <dl className={styles.summary} aria-label={isPersonal ? "Personal wishlist summary" : "Public preview statistics"}>
+            {stats.map((stat) => <div key={stat.label}><dt>{stat.label}</dt><dd>{stat.value}</dd></div>)}
+          </dl>
+        ) : null}
+      </header>
 
-      {isPersonal && authToken && (
-        <AddWishlistItemForm
-          token={authToken}
-          onAdded={handleItemAdded}
-          onAuthenticationRequired={handleAuthenticationRequired}
-          onTokenChanged={setAuthToken}
-        />
-      )}
-
-      <section className="wl-filter-panel" aria-label="Search and filter wishlist">
-        <div className="wl-search">
-          <span className="page-search-icon" aria-hidden="true">🔍</span>
-          <label className="sr-only" htmlFor="wishlist-search">Search wishlist</label>
-          <input
-            id="wishlist-search"
-            type="search"
-            placeholder="Search wishlist, stores, games…"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-          {searchQuery && (
-            <button type="button" aria-label="Clear wishlist search" onClick={() => setSearchQuery("")}>
-              <span aria-hidden="true">×</span>
-            </button>
-          )}
-        </div>
-        <div className="wl-chips" aria-label="Wishlist filters">
-          {wishlistFilters.map((filter) => (
-            <button
-              className={activeFilter === filter ? "wl-chip wl-chip--active" : "wl-chip"}
-              type="button"
-              aria-pressed={activeFilter === filter}
-              key={filter}
-              onClick={() => setActiveFilter(filter)}
-            >
-              {filter}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {operationMessage && (
-        <UxStatePanel
-          className="ux-state--compact wl-operation-message"
-          description={(
+      {view !== "personal" ? (
+        <div className={styles.access} role={view === "checking" || view === "offline" ? "status" : undefined}>
+          {view === "checking" ? <span>Loading your personal wishlist</span> : null}
+          {view === "public" ? (
             <>
-              {operationMessage.text}
-              {operationMessage.kind === "error" ? (
-                <RequestIdSupportText requestId={operationMessage.requestId} />
-              ) : null}
+              <span>{serviceMessage || (source === "api" ? "Public wishlist preview · Illustrative prices" : "Public fallback preview · Illustrative prices")}</span>
+              <nav className={styles.accessActions} aria-label="Wishlist account actions">
+                <Link href="/login?returnTo=%2Fwishlist">Sign in</Link>
+                <Link href="/register?returnTo=%2Fwishlist">Register</Link>
+              </nav>
             </>
-          )}
-          role={operationMessage.kind === "error" ? "alert" : "status"}
-          title={operationMessage.kind === "error" ? "Wishlist action failed" : "Wishlist updated"}
-          tone={operationMessage.kind === "error" ? "error" : "success"}
-        />
-      )}
+          ) : null}
+          {view === "offline" ? (
+            <>
+              <span><strong>Personal wishlist unavailable — showing public preview.</strong> {serviceMessage}</span>
+              <button type="button" className={styles.control} onClick={() => setRefreshKey((current) => current + 1)}>Retry personal wishlist</button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
-      <div className="wl-layout">
-        <section aria-label={isPersonal ? "Personal wishlist games" : "Public wishlist preview games"}>
-          <div className="wl-results-bar">
-            <span><strong>{filteredItems.length}</strong> tracked games</span>
-            <span>{isPersonal ? "Personal account feed" : source === "api" ? "Public backend preview" : "Static fallback preview"}</span>
+      <section className={styles.toolbarArea} aria-label="Search and filter wishlist">
+        <div className={styles.toolbar}>
+          <div className={styles.search}>
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.4" /><path d="m13.2 13.2 3.8 3.8" strokeLinecap="round" />
+            </svg>
+            <label className="sr-only" htmlFor="wishlist-search">Search wishlist</label>
+            <input ref={searchRef} id="wishlist-search" type="search" placeholder="Search wishlist…"
+              value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} />
+            {searchQuery ? <button type="button" className={styles.iconButton} aria-label="Clear wishlist search"
+              onClick={() => { setSearchQuery(""); searchRef.current?.focus(); }}>×</button> : null}
           </div>
-          <div className="wl-grid">
-            {filteredItems.map((item) => (
-              <WishlistCard
-                alertIsActive={alerts[item.id] ?? item.alertActive}
-                authToken={authToken}
-                canManage={isPersonal}
-                isDeleting={deletingIds.has(item.id)}
-                isUpdating={updatingIds.has(item.id)}
-                item={item}
-                message={itemMessages[item.id]}
-                key={wishlistCardIdentity(
-                  {
-                    accountRevision: personalWishlistRevision,
-                    source,
-                    view,
-                  },
-                  item,
-                )}
-                onAuthenticationRequired={handleAuthenticationRequired}
-                onDelete={(candidate) => void handleDelete(candidate)}
-                onTokenChanged={setAuthToken}
-                onUpdateAlert={handleAlertUpdate}
-              />
-            ))}
-            {view === "checking" && (
-              <UxStatePanel className="ux-state--grid wl-empty" title="Loading your wishlist" tone="loading" role="status"
-                description="Checking your session and saved games…" />
-            )}
-            {!isPersonal && view !== "checking" && displayedItems.length === 0 && (
-              <UxStatePanel className="ux-state--grid wl-empty" title="No preview wishlist entries" tone="empty" role="status"
-                description="The public preview has no games to display. Sign in to create your own wishlist.">
-                <Link className="ux-state__action" href="/login?returnTo=%2Fwishlist">Sign in</Link>
-                <ProductFeedRetry label="wishlist preview" />
-              </UxStatePanel>
-            )}
-            {isPersonal && displayedItems.length === 0 && (
-              <UxStatePanel
-                className="ux-state--grid wl-empty"
-                description="No items are stored in this personal account view. Add a game above to create the first one; public preview items are separate and are not copied automatically."
-                role="status"
-                title="Your personal wishlist is empty"
-                tone="empty"
-              >
-                <a className="ux-state__action" href="#add-personal-wishlist-item">Add your first game</a>
-              </UxStatePanel>
-            )}
-            {displayedItems.length > 0 && filteredItems.length === 0 && (
-              <UxStatePanel
-                className="ux-state--grid wl-empty"
-                description={<>No displayed games match {searchQuery.trim() ? <>“{searchQuery.trim()}” and </> : null}the <strong>{activeFilter}</strong> filter in this {isPersonal ? "personal wishlist" : "public preview"}. This does not change or describe items outside the current view.</>}
-                role="status"
-                title="No matching wishlist signals"
-                tone="empty"
-              >
-                <button className="ux-state__action" type="button" onClick={resetFilters}>Reset search and filters</button>
-              </UxStatePanel>
-            )}
+
+          <details className={styles.filters} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            filterRef.current?.focus();
+          }}>
+            <summary ref={filterRef} className={styles.iconButton} aria-label="Wishlist filters" title="Wishlist filters">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-5 1v4" strokeLinecap="round" />
+              </svg>
+            </summary>
+            <div className={styles.filterMenu}>
+              <label>Filter wishlist
+                <select value={activeFilter} onChange={(event) => setActiveFilter(event.target.value as WishlistFilter)}>
+                  {wishlistFilters.map((filter) => <option value={filter} key={filter}>{filter === "All" ? "All games" : filter}</option>)}
+                </select>
+              </label>
+            </div>
+          </details>
+          {isPersonal && authToken ? (
+            <div className={styles.collectionActions}>
+              <button className={styles.control} type="button" disabled={isRefreshingPrices} onClick={() => void handleRefreshPrices()}>
+                {isRefreshingPrices ? "Checking live prices…" : refreshNextCursor !== null ? "Check next batch" : "Check live prices"}
+              </button>
+              <button className={styles.primary} id="wishlist-add-game" type="button" aria-haspopup="dialog"
+                onClick={(event) => openAdd(event.currentTarget)}>Add game <span aria-hidden="true">+</span></button>
+            </div>
+          ) : null}
+        </div>
+        {view !== "checking" ? (
+          <div className={styles.results}>
+            <span role="status"><strong>{filteredItems.length}</strong> {isPersonal ? "saved games shown" : "preview games shown"}</span>
+            {activeFilter !== "All" ? <button type="button" className={styles.control} aria-label={`Clear wishlist filter: ${activeFilter}`}
+              onClick={() => { setActiveFilter("All"); filterRef.current?.focus(); }}>{activeFilter} <span aria-hidden="true">×</span></button> : null}
           </div>
-        </section>
-        <WishlistAlertPanel
-          alertEvents={alertEvents}
-          alertEventsLoading={alertEventsLoading}
-          alertEventsMessage={alertEventsMessage}
-          alerts={alerts}
-          authToken={authToken}
-          onAuthenticationRequired={handleAuthenticationRequired}
-          onTokenChanged={setAuthToken}
-          source={source}
-          view={view}
-          wishlistItems={displayedItems}
-        />
-      </div>
+        ) : null}
+      </section>
+
+      {isPersonal && operationMessage && (!operationMessage.itemId || openDialogItemId !== operationMessage.itemId) ? (
+        <div className={styles.operationStack}>
+          <p className={styles.operation} role={operationMessage.kind === "error" ? "alert" : "status"}>
+            <span className={styles.operationText}>
+              {operationMessage.itemTitle ? `${operationMessage.itemTitle}: ` : ""}{operationMessage.text}
+              {operationMessage.kind === "error" ? <RequestIdSupportText requestId={operationMessage.requestId} /> : null}
+            </span>
+            <span className={styles.operationActions}>
+              {operationMessage.kind === "error" && operationMessage.retry ? (
+                <button type="button" className={styles.control}
+                  onClick={() => {
+                    const retryItemId = operationMessage.itemId;
+                    const retryAction = operationMessage.retry;
+                    queueWorkspaceFocus(retryItemId);
+                    setOperationMessage(null);
+                    retryAction?.();
+                  }}>
+                  {operationMessage.retryLabel ?? "Retry"}
+                </button>
+              ) : null}
+              <button type="button" className={styles.control}
+                aria-label={operationMessage.kind === "error" ? "Dismiss error" : "Dismiss status message"}
+                onClick={() => { queueWorkspaceFocus(operationMessage.itemId); setOperationMessage(null); }}>
+                Dismiss
+              </button>
+            </span>
+          </p>
+        </div>
+      ) : null}
+      {isPersonal && !addIsOpen && addOperationMessage ? (
+        <div className={styles.operationStack}>
+          <p className={styles.operation} role={addOperationMessage.tone === "error" ? "alert" : "status"}>
+            <span className={styles.operationText}>
+              {addOperationMessage.retryPayload ? `${addOperationMessage.retryPayload.title}: ` : ""}{addOperationMessage.text}
+              {addOperationMessage.tone === "error" ? <RequestIdSupportText requestId={addOperationMessage.requestId} /> : null}
+            </span>
+            <span className={styles.operationActions}>
+              {addOperationMessage.tone === "error" ? (
+                <button type="button" className={styles.control}
+                  onClick={() => {
+                    const retryPayload = addOperationMessage.retryPayload;
+                    if (retryPayload) {
+                      queueWorkspaceFocus();
+                      void handleAddItem(retryPayload);
+                    } else {
+                      openAdd(document.querySelector<HTMLButtonElement>("#wishlist-add-game") ?? document.createElement("button"));
+                      setAddOperationMessage(null);
+                    }
+                  }}>
+                  Retry add
+                </button>
+              ) : null}
+              <button type="button" className={styles.control}
+                aria-label={addOperationMessage.tone === "error" ? "Dismiss add error" : "Dismiss add status"}
+                onClick={() => { queueWorkspaceFocus(); setAddOperationMessage(null); }}>
+                Dismiss
+              </button>
+            </span>
+          </p>
+        </div>
+      ) : null}
+      {isPersonal ? Object.entries(itemMessages).filter(([id]) =>
+        openDialogItemId !== Number(id)
+      ).map(([id, msg]) => (
+        <div key={id} className={styles.operationStack}>
+          <p className={styles.operation} role={msg.kind === "error" ? "alert" : "status"}>
+            <span className={styles.operationText}>
+              {msg.itemTitle ? `${msg.itemTitle}: ` : ""}{msg.text}
+              {msg.kind === "error" ? <RequestIdSupportText requestId={msg.requestId} /> : null}
+            </span>
+            <span className={styles.operationActions}>
+              {msg.kind === "error" && msg.retry ? (
+                <button type="button" className={styles.control}
+                  onClick={() => {
+                    queueWorkspaceFocus(Number(id));
+                    setItemMessages((current) => { const next = { ...current }; delete next[Number(id)]; return next; });
+                    msg.retry?.();
+                  }}>
+                  {msg.retryLabel ?? "Retry"}
+                </button>
+              ) : null}
+              <button type="button" className={styles.control}
+                aria-label={msg.kind === "error" ? "Dismiss error" : "Dismiss status message"}
+                onClick={() => {
+                  queueWorkspaceFocus(Number(id));
+                  setItemMessages((current) => { const next = { ...current }; delete next[Number(id)]; return next; });
+                }}>
+                Dismiss
+              </button>
+            </span>
+          </p>
+        </div>
+      )) : null}
+
+      <section aria-label={isPersonal ? "Personal wishlist games" : "Public wishlist preview games"}>
+        <div className={styles.grid} ref={wishlistGridRef} aria-busy={isRefreshingPrices || view === "checking"}>
+          {view !== "checking" ? filteredItems.map((item) => (
+            <WishlistCard
+              alertIsActive={alerts[item.id] ?? item.alertActive}
+              authToken={authToken}
+              canManage={isPersonal}
+              isDeleting={deletingIds.has(item.id)}
+              isUpdating={updatingIds.has(item.id)}
+              item={item}
+              message={openDialogItemId === item.id
+                ? (operationMessage?.itemId === item.id ? operationMessage : itemMessages[item.id])
+                : undefined}
+              key={wishlistCardIdentity({ accountRevision: personalWishlistRevision, source, view }, item)}
+              onAuthenticationRequired={handleAuthenticationRequired}
+              onDelete={(candidate, button) => void handleDelete(candidate, button)}
+              onTokenChanged={(nextToken) => {
+                if (consumerLifetimeRef.current.active && consumerSessionRevision === readAuthSessionRevision()) setAuthToken(nextToken);
+              }}
+              onUpdateAlert={handleAlertUpdate}
+              onDialogOpenChange={handleCardDialogOpenChange}
+            />
+          )) : null}
+          {view === "checking" ? (
+            <UxStatePanel className={styles.empty} title="Loading your wishlist" tone="loading" role="status"
+              description="Checking your session and saved games…" />
+          ) : null}
+          {!isPersonal && view !== "checking" && displayedItems.length === 0 ? (
+            <UxStatePanel className={styles.empty} title="No preview wishlist entries" tone="empty" role="status"
+              description="Sign in to create your own wishlist.">
+              <Link className={styles.control} href="/login?returnTo=%2Fwishlist">Sign in</Link>
+              <ProductFeedRetry label="wishlist preview" />
+            </UxStatePanel>
+          ) : null}
+          {isPersonal && displayedItems.length === 0 ? (
+            <UxStatePanel className={styles.empty} title="Your personal wishlist is empty" tone="empty" role="status"
+              description="Add a game or save one from Deals to start tracking prices.">
+              <button className={styles.primary} type="button" aria-haspopup="dialog"
+                onClick={(event) => openAdd(event.currentTarget)}>Add your first game</button>
+              <Link className={styles.control} href="/deals">Explore Deals</Link>
+            </UxStatePanel>
+          ) : null}
+          {view !== "checking" && displayedItems.length > 0 && filteredItems.length === 0 ? (
+            <UxStatePanel className={styles.empty} title="No matching wishlist games" tone="empty" role="status"
+              description="Try a different search or filter.">
+              <button className={styles.control} type="button"
+                onClick={() => { resetFilters(); searchRef.current?.focus(); }}>Reset search and filters</button>
+            </UxStatePanel>
+          ) : null}
+        </div>
+      </section>
+
+      {isPersonal && authToken ? (
+        <WishlistAlertPanel alertEvents={alertEvents} alertEventsLoading={alertEventsLoading}
+          alertEventsMessage={alertEventsMessage} alerts={alerts} authToken={authToken}
+          onAuthenticationRequired={handleAuthenticationRequired} onTokenChanged={setAuthToken}
+          view={view} wishlistItems={displayedItems} />
+      ) : null}
+
+      {addIsOpen && addDialog && authToken ? (
+        <WishlistDialog title="Add a game" trigger={addDialog.trigger} fallbackId="wishlist-add-game" onClose={closeAdd}>
+          <AddWishlistItemForm token={authToken} onAdded={handleItemAdded}
+            onAuthenticationRequired={handleAuthenticationRequired}
+            onTokenChanged={(token) => { if (consumerLifetime.active && consumerSessionRevision === readAuthSessionRevision()) setAuthToken(token); }}
+            onSubmitItem={handleAddItem}
+            externalSubmitting={addSubmitting}
+            externalMessage={addOperationMessage}
+            onClearExternalMessage={() => setAddOperationMessage(null)} />
+        </WishlistDialog>
+      ) : null}
     </>
   );
 }

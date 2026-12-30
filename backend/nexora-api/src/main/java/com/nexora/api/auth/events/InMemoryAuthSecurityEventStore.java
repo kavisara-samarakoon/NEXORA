@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Objects;
@@ -13,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 @Profile("!dev")
-public class InMemoryAuthSecurityEventStore implements AuthSecurityEventStore {
+public class InMemoryAuthSecurityEventStore implements AuthSecurityEventStore, AccountActivity {
 
     static final int DEFAULT_MAX_EVENTS = 500;
 
@@ -40,6 +41,16 @@ public class InMemoryAuthSecurityEventStore implements AuthSecurityEventStore {
             events.removeFirst();
         }
         return event;
+    }
+
+    @Override
+    public synchronized List<AuthSecurityEvent> recentFor(long userId) {
+        return events.stream()
+                .filter(event -> Objects.equals(event.getUserId(), userId) && VISIBLE.contains(event.getEventType()))
+                .sorted(Comparator.comparing(AuthSecurityEvent::getOccurredAt)
+                        .thenComparing(AuthSecurityEvent::getId).reversed())
+                .limit(12)
+                .toList();
     }
 
     @Override

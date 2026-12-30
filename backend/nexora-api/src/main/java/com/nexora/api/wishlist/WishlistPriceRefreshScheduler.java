@@ -33,7 +33,7 @@ public class WishlistPriceRefreshScheduler {
                     priceRefreshService.refreshActiveWishlistAlerts();
             LOGGER.info("Wishlist price refresh completed: {}", summary);
         } catch (Exception exception) {
-            LOGGER.error("Wishlist price refresh failed", exception);
+            LOGGER.error("Wishlist price refresh failed type={}", exception.getClass().getSimpleName());
         }
     }
 }

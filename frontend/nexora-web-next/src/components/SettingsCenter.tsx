@@ -1,22 +1,36 @@
 "use client";
 
 import Link from "next/link";
-import UxStatePanel from "@/components/UxStatePanel";
-import { useCinematicSceneControls } from "./CinematicSceneControls";
-import { normalizeAuthError, type AuthUser } from "@/lib/auth";
-import { AUTH_STATE_EVENT, readCurrentUser } from "@/lib/auth-client";
-import { useEffect, useMemo, useState } from "react";
+import NotificationPreferencesPanel from "@/components/NotificationPreferencesPanel";
+import RequestIdSupportText from "@/components/RequestIdSupportText";
+import AccountIcon from "./AccountIcon";
+import scene from "./AccountScene.module.css";
+import styles from "./SettingsProduct.module.css";
+import { normalizeAuthError, updateDisplayName, type AuthUser } from "@/lib/auth";
 import {
-  accountOverview,
-  accountSystemStatus,
-  appearancePreferences,
-  connectedPlatforms,
-  notificationPreferences,
-  profileFields,
-  securityPreferences,
-  type Preference,
-  type SettingsIcon,
-} from "@/data/settings";
+  assertAuthSessionRevision,
+  AUTH_STATE_EVENT,
+  clearAuthToken,
+  isAuthSessionInvalidatedError,
+  readAuthSessionRevision,
+  readAuthToken,
+  readCurrentUser,
+  updateSignedInUserCache,
+  withAuthSessionRetry,
+} from "@/lib/auth-client";
+import {
+  getServerDevicePreferencesSnapshot,
+  isDevicePreferenceId,
+  readStoredDevicePreferencesSnapshot,
+  setDevicePreferenceFlag,
+  toggleDeviceMotionPause,
+  subscribeDevicePreferences,
+} from "@/lib/device-preferences";
+import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { appearancePreferences } from "@/data/settings";
+
+const sections = ["profile", "notifications", "appearance"] as const;
+const controls = appearancePreferences.filter(item => item.interactive);
 
 type SettingsAuthState =
   | { status: "loading" }
@@ -24,134 +38,116 @@ type SettingsAuthState =
   | { status: "authenticated"; user: AuthUser }
   | { status: "unavailable"; message: string };
 
-type ProfileRow = {
-  id: string;
-  label: string;
-  value: string;
-  icon: SettingsIcon;
-};
-
-type StatusRow = {
-  label: "Profile" | "Notifications" | "Platform Links" | "Security";
-  value: string;
-  badge: string;
-  tone: "blue" | "orange" | "purple" | "green";
-};
-
-function SettingsGlyph({ name }: { name: SettingsIcon }) {
-  if (name === "user") return "👤";
-  if (name === "mail") return "📧";
-  if (name === "globe") return "🌐";
-  if (name === "clock") return "🕒";
-  if (name === "bell") return "🔔";
-  if (name === "shield") return "🔐";
-  if (name === "eye") return "👁️";
-  if (name === "monitor") return "🎨";
-  return "✨";
-}
-
-const accountStatusIcons = {
-  Profile: "👤",
-  Notifications: "🔔",
-  "Platform Links": "🔗",
-  Security: "🛡️",
-} as const;
-
 function initialsFor(user: AuthUser): string {
   const initials = user.displayName
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => part[0])
+    .map((part) => Array.from(part)[0])
     .join("");
 
   return (initials || user.username.slice(0, 2)).toUpperCase();
 }
 
-function PreferenceRows({
-  items,
-  values,
-  onToggle,
-}: {
-  items: readonly Preference[];
-  values: Record<string, boolean>;
-  onToggle: (id: string) => void;
-}) {
-  return (
-    <div className="st-preferences">
-      {items.map((item) => {
-        const isInteractive = item.interactive !== false;
-        const checked = values[item.id] ?? item.enabled;
-
-        return (
-          <div className={`st-preference${isInteractive ? "" : " st-preference--readonly"}`} key={item.id}>
-            <div className="st-preference__copy">
-              <strong id={`setting-${item.id}-label`}>{item.label}</strong>
-              <span id={`setting-${item.id}-description`}>{item.description}</span>
-            </div>
-
-            {isInteractive ? (
-              <button
-                className={`st-switch${checked ? " st-switch--active" : ""}`}
-                type="button"
-                role="switch"
-                aria-checked={checked}
-                aria-labelledby={`setting-${item.id}-label`}
-                aria-describedby={`setting-${item.id}-description`}
-                onClick={() => onToggle(item.id)}
-              >
-                <span aria-hidden="true" />
-              </button>
-            ) : (
-              <span className="st-setting-pill" aria-label={`${item.label}: ${item.statusLabel ?? "Preview"}`}>
-                <span>{item.statusLabel ?? "Preview"}</span>
-              </span>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function SectionHeading({ id, icon, eyebrow, title }: { id: string; icon: SettingsIcon; eyebrow: string; title: string }) {
-  return (
-    <div className="st-section-heading">
-      <span className="st-section-heading__icon" aria-hidden="true"><SettingsGlyph name={icon} /></span>
-      <div><small>{eyebrow}</small><h2 id={id}>{title}</h2></div>
-    </div>
-  );
-}
-
 export default function SettingsCenter() {
-  const allPreferences = [...notificationPreferences, ...securityPreferences, ...appearancePreferences];
+  const consumerSessionRevision = readAuthSessionRevision();
+  const consumerLifetimeRef = useRef({ active: false });
+  const consumerLifetime = consumerLifetimeRef.current;
+  const displayNameOpOwner = useRef<object | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [section, setSection] = useState<typeof sections[number]>("profile");
   const [authState, setAuthState] = useState<SettingsAuthState>({ status: "loading" });
-  const [preferences, setPreferences] = useState<Record<string, boolean>>(
-    Object.fromEntries(allPreferences.map((item) => [item.id, item.enabled])),
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const devicePreferences = useSyncExternalStore(
+    subscribeDevicePreferences,
+    readStoredDevicePreferencesSnapshot,
+    getServerDevicePreferencesSnapshot,
   );
+  const compactSaved = devicePreferences.compactMode;
+  const glassSaved = devicePreferences.glassEffects;
   const [preferenceMessage, setPreferenceMessage] = useState<string | null>(null);
-  const { motionPaused, toggleMotion } = useCinematicSceneControls();
+  const editButton = useRef<HTMLButtonElement>(null);
+  const [editingDisplayName, setEditingDisplayName] = useState(false);
+  const [displayNameDraft, setDisplayNameDraft] = useState("");
+  const [displayNameSaving, setDisplayNameSaving] = useState(false);
+  const [profileMessage, setProfileMessage] = useState<{
+    kind: "success" | "error";
+    text: string;
+    requestId?: string | null;
+  } | null>(null);
+  const { motionPaused, reducedMotion } = devicePreferences;
 
-  const displayedPreferences = useMemo(
-    () => ({ ...preferences, animations: !motionPaused }),
-    [motionPaused, preferences],
-  );
+  useEffect(() => {
+    const lifetime = { active: true };
+    consumerLifetimeRef.current = lifetime;
+    return () => {
+      lifetime.active = false;
+      displayNameOpOwner.current = null;
+    };
+  }, []);
+
+  const displayedPreferences: Record<string, boolean> = {
+    "compact-mode": compactSaved,
+    "glass-effects": glassSaved,
+    animations: !motionPaused,
+  };
 
   useEffect(() => {
     let active = true;
+    let requestVersion = 0;
 
     async function refreshAuthState() {
+      const version = ++requestVersion;
+      const sessionRevision = readAuthSessionRevision();
       try {
         const user = await readCurrentUser();
-        if (!active) return;
-        setAuthState(user ? { status: "authenticated", user } : { status: "anonymous" });
+        if (!active || version !== requestVersion || sessionRevision !== readAuthSessionRevision()) return;
+
+        if (user) {
+          const token = readAuthToken();
+          setAuthToken(token);
+          setAuthState(token
+            ? { status: "authenticated", user }
+            : { status: "anonymous" });
+          if (!token) {
+            setEditingDisplayName(false);
+            setDisplayNameDraft("");
+            setDisplayNameSaving(false);
+            displayNameOpOwner.current = null;
+          }
+        } else {
+          setAuthToken(null);
+          setAuthState({ status: "anonymous" });
+          setEditingDisplayName(false);
+          setDisplayNameDraft("");
+          setDisplayNameSaving(false);
+          displayNameOpOwner.current = null;
+        }
       } catch (error) {
-        if (!active) return;
+        if (!active || version !== requestVersion || sessionRevision !== readAuthSessionRevision()) return;
+        setAuthToken(null);
         setAuthState({ status: "unavailable", message: normalizeAuthError(error).message });
+        setEditingDisplayName(false);
+        setDisplayNameSaving(false);
+        displayNameOpOwner.current = null;
       }
     }
 
-    function handleAuthChange() {
+    let activeRevision = readAuthSessionRevision();
+    function handleAuthChange(event: Event) {
+      if (activeRevision === readAuthSessionRevision()) {
+        if (event.type === "storage") void refreshAuthState();
+        else setAuthToken(readAuthToken());
+        return;
+      }
+      activeRevision = readAuthSessionRevision();
+      setAuthState({ status: "loading" });
+      setAuthToken(null);
+      setEditingDisplayName(false);
+      setDisplayNameDraft("");
+      displayNameOpOwner.current = null;
+      setDisplayNameSaving(false);
+      setProfileMessage(null);
       void refreshAuthState();
     }
 
@@ -161,296 +157,248 @@ export default function SettingsCenter() {
 
     return () => {
       active = false;
+      requestVersion += 1;
       window.removeEventListener("storage", handleAuthChange);
       window.removeEventListener(AUTH_STATE_EVENT, handleAuthChange);
     };
-  }, []);
+  }, [retry]);
 
   const signedInUser = authState.status === "authenticated" ? authState.user : null;
-  const isSignedIn = signedInUser !== null;
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !editingDisplayName && section === "profile") editButton.current?.focus();
+    wasEditing.current = editingDisplayName;
+  }, [editingDisplayName, section]);
 
-  const profileRows = useMemo<ProfileRow[]>(() => {
-    if (!signedInUser) return profileFields;
+  function openDisplayNameEditor() {
+    if (!signedInUser) return;
+    setDisplayNameDraft(signedInUser.displayName);
+    setProfileMessage(null);
+    setEditingDisplayName(true);
+  }
 
-    return [
-      {
-        id: "display-name",
-        label: "Display Name",
-        value: signedInUser.displayName,
-        icon: "user",
-      },
-      {
-        id: "username",
-        label: "Username",
-        value: `@${signedInUser.username}`,
-        icon: "user",
-      },
-      {
-        id: "email",
-        label: "Email",
-        value: signedInUser.email,
-        icon: "mail",
-      },
-      {
-        id: "session",
-        label: "Session",
-        value: "Authenticated local demo session",
-        icon: "shield",
-      },
-    ];
-  }, [signedInUser]);
+  async function handleDisplayNameSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const lifetime = consumerLifetimeRef.current;
+    const sessionRevision = consumerSessionRevision;
+    if (
+      !lifetime.active ||
+      sessionRevision !== readAuthSessionRevision() ||
+      !authToken ||
+      !signedInUser ||
+      displayNameSaving
+    ) {
+      return;
+    }
 
-  const statusRows = useMemo<readonly StatusRow[]>(() => {
-    if (!signedInUser) return accountSystemStatus;
+    const trimmed = displayNameDraft.trim();
+    if (trimmed.length === 0 || trimmed.length > 100) {
+      setProfileMessage({
+        kind: "error",
+        text: "Display name must be between 1 and 100 characters.",
+      });
+      return;
+    }
 
-    return [
-      {
-        label: "Profile",
-        value: `Signed in as @${signedInUser.username}`,
-        badge: "Active",
-        tone: "green",
-      },
-      {
-        label: "Notifications",
-        value: "Preview controls only",
-        badge: "Preview",
-        tone: "orange",
-      },
-      {
-        label: "Platform Links",
-        value: "Coming soon",
-        badge: "Preview",
-        tone: "purple",
-      },
-      {
-        label: "Security",
-        value: "Local session active",
-        badge: "Local",
-        tone: "blue",
-      },
-    ];
-  }, [signedInUser]);
+    const opOwner = {};
+    displayNameOpOwner.current = opOwner;
+    const isCurrent = () =>
+      lifetime.active &&
+      displayNameOpOwner.current === opOwner &&
+      sessionRevision === readAuthSessionRevision();
 
-  const overviewRows = useMemo(() => {
-    if (!signedInUser) return accountOverview;
+    setDisplayNameSaving(true);
+    setProfileMessage(null);
 
-    return [
-      { label: "Account Type", value: "Local demo account" },
-      { label: "Display Name", value: signedInUser.displayName },
-      { label: "Username", value: `@${signedInUser.username}` },
-      { label: "Email", value: signedInUser.email },
-      { label: "Saved Settings", value: "Preview only" },
-    ];
-  }, [signedInUser]);
+    try {
+      const result = await withAuthSessionRetry(
+        authToken,
+        (activeToken) => updateDisplayName(activeToken, trimmed),
+        (error) => normalizeAuthError(error).status === 401,
+        { sessionRevision, isCurrent },
+      );
+      if (!isCurrent()) return;
+      assertAuthSessionRevision(result.sessionRevision);
+      const cached = updateSignedInUserCache(result.value, result.sessionRevision);
+      if (!cached || !isCurrent()) return;
+
+      setAuthToken(result.token);
+      setAuthState({ status: "authenticated", user: result.value });
+      setEditingDisplayName(false);
+      setProfileMessage({
+        kind: "success",
+        text: `Display name updated to "${result.value.displayName}" and saved to your account.`,
+      });
+    } catch (error) {
+      if (
+        !isCurrent() ||
+        isAuthSessionInvalidatedError(error) ||
+        sessionRevision !== readAuthSessionRevision()
+      ) {
+        return;
+      }
+      const details = normalizeAuthError(error);
+      if (details.status === 401) {
+        clearAuthToken();
+        setAuthToken(null);
+        setAuthState({ status: "anonymous" });
+        setEditingDisplayName(false);
+      } else {
+        setProfileMessage({
+          kind: "error",
+          text: details.message,
+          requestId: details.requestId,
+        });
+      }
+    } finally {
+      if (displayNameOpOwner.current === opOwner) {
+        displayNameOpOwner.current = null;
+      }
+      if (lifetime.active && sessionRevision === readAuthSessionRevision()) {
+        setDisplayNameSaving(false);
+      }
+    }
+  }
 
   function togglePreference(id: string) {
-    const item = allPreferences.find((preference) => preference.id === id);
-    if (!item || item.interactive === false) return;
+    const item = controls.find((preference) => preference.id === id);
+    if (!item) return;
 
     if (id === "animations") {
       const nextAnimationsEnabled = motionPaused;
-      toggleMotion();
+      const persisted = toggleDeviceMotionPause();
       setPreferenceMessage(
-        nextAnimationsEnabled
-          ? "Animations are enabled for this browser."
-          : "Animations are paused for this browser.",
+        persisted
+          ? nextAnimationsEnabled
+            ? reducedMotion
+              ? "Device-local setting saved. Your system reduced motion preference is still active."
+              : "Device-local setting saved: animations enabled in this browser."
+            : "Device-local setting saved: animations paused in this browser."
+          : `Device-local setting applied for this session only (${item.label} ${nextAnimationsEnabled ? "enabled" : "paused"}); browser storage could not persist it across reloads.`,
       );
       return;
     }
 
-    setPreferences((current) => ({ ...current, [id]: !current[id] }));
-    setPreferenceMessage(
-      isSignedIn
-        ? "Preference updated for this screen. Persistent account settings are not connected yet."
-        : "Preference updated for this guest preview only.",
-    );
+    if (isDevicePreferenceId(id)) {
+      const currentValue = id === "compact-mode" ? compactSaved : glassSaved;
+      const nextValue = !currentValue;
+      const { persisted } = setDevicePreferenceFlag(id, nextValue);
+      setPreferenceMessage(
+        persisted
+          ? `Device-local preference saved in this browser: ${item.label} ${nextValue ? "enabled" : "disabled"}.`
+          : `Device-local preference applied for this session only (${item.label} ${nextValue ? "enabled" : "disabled"}); browser storage could not persist it across reloads.`,
+      );
+      return;
+    }
   }
 
-  const heroTitle = isSignedIn ? "Account Control Center" : "Settings Preview";
-  const heroTag = isSignedIn ? "Signed-in account" : "Settings preview";
-  const heroDescription = isSignedIn
-    ? `Viewing the active local demo session for ${signedInUser.displayName}. Profile identity is loaded from the authentication service.`
-    : "Explore account preferences and platform layouts in guest mode. Sign in to show your current account identity.";
+  const handleNotificationAuthenticationRequired = useCallback(() => {
+    if (!consumerLifetime.active || consumerSessionRevision !== readAuthSessionRevision()) {
+      return;
+    }
+    clearAuthToken();
+    setAuthToken(null);
+    setAuthState({ status: "anonymous" });
+  }, [consumerLifetime, consumerSessionRevision]);
+
+  const accountAccess = authState.status === "loading" ? (
+    <p role="status">Checking your session…</p>
+  ) : authState.status === "unavailable" ? (
+    <div>
+      <p role="alert">{authState.message}</p>
+      <button type="button" className={scene.control} onClick={() => {
+        setAuthState({ status: "loading" });
+        setRetry(value => value + 1);
+      }}>Retry connection</button>
+    </div>
+  ) : (
+    <div className={styles.guest}>
+      <p>Sign in to edit your profile and notification preferences. Appearance settings work on this device.</p>
+      <div className={scene.actions}>
+        <Link href="/login?returnTo=%2Fsettings" className={scene.primary}>Sign in</Link>
+        <Link href="/register?returnTo=%2Fsettings" className={scene.link}>Create account</Link>
+      </div>
+    </div>
+  );
 
   return (
-    <>
-      <section className="st-hero" aria-labelledby="settings-title">
-        <div className="st-hero__orb st-hero__orb--orange" />
-        <div className="st-hero__orb st-hero__orb--purple" />
-        <div className="st-hero__scanlines" />
-        <div className="st-hero__content">
-          <div className="st-hero__tag"><span aria-hidden="true" /> {heroTag}</div>
-          <h1 id="settings-title"><span className="page-title-emoji" aria-hidden="true">⚙️</span><strong>{heroTitle}</strong></h1>
-          <p>{heroDescription}</p>
-        </div>
-      </section>
+    <div className={styles.workspace}>
+      <aside className={styles.rail}>
+        <p className={scene.kicker}>Your space</p>
+        <h1 className={scene.title}>Settings<span>.</span></h1>
+        <nav aria-label="Settings sections">
+          {sections.map(item => (
+            <button key={item} type="button" aria-controls={`settings-${item}`}
+              aria-current={section === item ? "true" : undefined} onClick={() => setSection(item)}>
+              <AccountIcon name={item} />{item}
+            </button>
+          ))}
+          <Link href="/security"><AccountIcon name="security" />Security <span aria-hidden="true">↗</span></Link>
+        </nav>
+      </aside>
 
-      <UxStatePanel title="Manage saved notification preferences" tone="auth"
-        description={isSignedIn
-          ? "Your signed-in account can review wishlist notification preferences from the Wishlist workspace."
-          : "Sign in to review account-linked notification choices from the Wishlist workspace."}
-      >
-        <Link className="ux-state__action" href="/wishlist#notification-preferences">Open wishlist preferences</Link>
-      </UxStatePanel>
-
-      <div className="st-disclaimer">
-        <span aria-hidden="true">ℹ️</span>
-        <p>
-          {isSignedIn ? (
-            <>
-              <strong>Signed-in local demo account</strong> — Identity details are loaded from the active authentication session. Preference toggles below remain preview-only until persistent settings workflows are connected.
-            </>
-          ) : authState.status === "loading" ? (
-            <>
-              <strong>Checking account session</strong> — NEXORA is checking whether a local demo account is signed in.
-            </>
-          ) : authState.status === "unavailable" ? (
-            <>
-              <strong>Account status unavailable</strong> — {authState.message}
-            </>
-          ) : (
-            <>
-              <strong>Guest settings preview</strong> — Sign in to show the current account identity. Preference toggles affect this screen only until persistent settings workflows are connected.
-            </>
-          )}
-        </p>
-      </div>
-
-      {preferenceMessage ? <p className="ux-inline-status st-demo-feedback" role="status">{preferenceMessage}</p> : null}
-
-      <div className="st-layout">
-        <div className="st-content">
-          <section className="st-card st-profile" aria-labelledby="profile-title">
-            <div className="st-profile__identity">
-              <div className="st-profile__avatar" aria-hidden="true">
-                <span>{signedInUser ? initialsFor(signedInUser) : "DP"}</span>
-                <i />
-              </div>
-              <div className="st-profile__copy">
-                <small>{isSignedIn ? "Active local account" : "Guest preview"}</small>
-                <h2 id="profile-title">{signedInUser?.displayName ?? "Guest Preview"}</h2>
-                <p>
-                  {signedInUser ? `@${signedInUser.username}` : "Example identity"}
-                  <span>•</span>
-                  {signedInUser?.email ?? "Not signed in"}
-                </p>
-              </div>
-              <button
-                className="st-outline-button"
-                type="button"
-                disabled
-                aria-label="Edit profile unavailable in this demo build"
-                title="Profile editing is not connected in this demo build"
-              >
-                ✏️ Edit Profile
-              </button>
-            </div>
-            <div className="st-profile__fields">
-              {profileRows.map((field) => (
-                <div className="st-profile-field" key={field.id}>
-                  <span className="st-profile-field__icon" aria-hidden="true"><SettingsGlyph name={field.icon} /></span>
-                  <div><small>{field.label}</small><strong>{field.value}</strong></div>
-                  <button type="button" disabled aria-label={`Edit ${field.label} unavailable in this demo build`} title="Editing is not connected in this demo build">Edit</button>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="st-card" aria-labelledby="notifications-title">
-            <SectionHeading id="notifications-title" icon="bell" eyebrow={isSignedIn ? "Account preview" : "Preview controls"} title="Notification Preferences" />
-            <p className="st-section-note">
-              {isSignedIn
-                ? "Wishlist price-alert notification preferences are managed in Wishlist. Giveaway reminders are planned and are not persisted in v0.90."
-                : "These rows show capability status. Sign in to manage Wishlist price-alert notifications; giveaway reminders are not connected in v0.90."}
-            </p>
-            <PreferenceRows items={notificationPreferences} values={displayedPreferences} onToggle={togglePreference} />
-          </section>
-
-          <section className="st-card" aria-labelledby="security-preferences-title">
-            <SectionHeading id="security-preferences-title" icon="shield" eyebrow="Capability preview" title="Security Preferences" />
-            <p className="st-section-note">Security controls below show planned account-protection capabilities. They are not interactive in this demo build.</p>
-            <PreferenceRows items={securityPreferences} values={displayedPreferences} onToggle={togglePreference} />
-          </section>
-
-          <section className="st-card" aria-labelledby="platforms-title">
-            <SectionHeading id="platforms-title" icon="globe" eyebrow="External network" title="Connected Platforms" />
-            <div className="st-platforms">
-              {connectedPlatforms.map((platform) => (
-                <article
-                  className={`st-platform st-platform--${platform.id}${platform.connected ? " st-platform--connected" : ""}`}
-                  key={platform.id}
-                >
-                  <span className={`st-platform__accent st-platform__accent--${platform.id}`} aria-hidden="true" />
-                  <span className={`st-platform__mark st-platform__mark--${platform.id}`} aria-hidden="true">{platform.shortName}</span>
-                  <div className="st-platform__copy">
-                    <h3>{platform.name}</h3>
-                    <p>{platform.account ?? "Planned — not connected"}</p>
-                  </div>
-                  <span className={`st-platform__state${platform.connected ? " st-platform__state--connected" : ""}`}>
-                    <i aria-hidden="true" /> {platform.connected ? "Demo linked" : "Planned"}
-                  </span>
-                  <button type="button" disabled aria-label={`${platform.connected ? "Manage" : "Connect"} ${platform.name} unavailable in this demo build`} title="Platform management is not connected in this demo build">
-                    {platform.connected ? "Demo only" : "Planned"}
-                  </button>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section className="st-card" aria-labelledby="appearance-title">
-            <SectionHeading id="appearance-title" icon="monitor" eyebrow="Interface system" title="Appearance & Liquid Glass Theme" />
-            <PreferenceRows items={appearancePreferences} values={displayedPreferences} onToggle={togglePreference} />
-          </section>
-
-          <section className="st-card st-danger" aria-labelledby="danger-title">
-            <div className="st-danger__heading">
-              <span aria-hidden="true">⚠️</span>
-              <div><small>Restricted actions</small><h2 id="danger-title">Danger Zone</h2></div>
-            </div>
-            <div className="st-danger__actions">
-              <div><strong>Clear NEXORA Data</strong><p>Unavailable in this demo build. This control does not change account data.</p></div>
-              <button type="button" disabled aria-label="Clear NEXORA data unavailable in this demo build" title="This demo build does not clear account data">Clear Data</button>
-              <div><strong>Delete Account</strong><p>Unavailable in this demo build. Account deletion needs a separate verified backend workflow.</p></div>
-              <button type="button" disabled aria-label="Delete account unavailable in this demo build" title="Account deletion is not connected in this demo build">Delete Account</button>
-            </div>
-          </section>
-        </div>
-
-        <aside className="st-status" aria-labelledby="account-status-title">
-          <div className="st-status__header">
-            <span className="st-status__header-icon" aria-hidden="true">📡</span>
+      <div className={styles.editor}>
+        <section id="settings-profile" hidden={section !== "profile"} aria-labelledby="profile-title">
+          <div className={styles.banner}>
+            <div className={styles.avatar} aria-hidden="true">{signedInUser ? initialsFor(signedInUser) : <AccountIcon name="profile" />}</div>
             <div>
-              <span>{isSignedIn ? "Session summary" : "Preview summary"}</span>
-              <h2 id="account-status-title">{isSignedIn ? "Account Session Status" : "Account Status"}</h2>
+              <h2 id="profile-title">{signedInUser?.displayName ?? "Player profile"}</h2>
+              {signedInUser && <p>@{signedInUser.username}</p>}
             </div>
-            <span className="st-status__live st-status__live--demo">
-              <i aria-hidden="true" /> {isSignedIn ? "Active" : "Preview"}
-            </span>
           </div>
-          <div className="st-status__items">
-            {statusRows.map((item) => (
-              <div className="st-status__item" key={item.label}>
-                <span className={`st-status__item-icon st-status__item-icon--${item.tone}`} aria-hidden="true">
-                  {accountStatusIcons[item.label]}
-                </span>
-                <div><strong>{item.label}</strong><small>{item.value}</small></div>
-                <span className={`st-status__badge st-status__badge--${item.tone}`}>{item.badge}</span>
-              </div>
-            ))}
-          </div>
-          <div className="st-overview">
-            <div className="st-overview__label">
-              <span>{isSignedIn ? "Account overview" : "Guest account overview"}</span>
-              <strong>{isSignedIn ? "Live session" : "Sample"}</strong>
-            </div>
-            {overviewRows.map((item) => <div key={item.label}><span>{item.label}</span><strong>{item.value}</strong></div>)}
-          </div>
-          <div className="st-status__network" aria-hidden="true">
-            <span /><span /><span /><span /><span />
-            <i /><i /><i /><i />
-          </div>
-        </aside>
+          {signedInUser ? (
+            <>
+              {editingDisplayName ? (
+                <form onSubmit={handleDisplayNameSubmit} className={styles.edit}>
+                  <label htmlFor="settings-display-name">Display name</label>
+                  <input id="settings-display-name" required autoFocus autoComplete="nickname" maxLength={100}
+                    disabled={displayNameSaving} value={displayNameDraft} onChange={event => setDisplayNameDraft(event.target.value)} />
+                  <div className={scene.actions}>
+                    <button className={scene.primary} type="submit" disabled={displayNameSaving}>{displayNameSaving ? "Saving…" : "Save changes"}</button>
+                    <button className={scene.control} type="button" disabled={displayNameSaving}
+                      onClick={() => { setEditingDisplayName(false); setProfileMessage(null); }}>Cancel</button>
+                  </div>
+                </form>
+              ) : (
+                <div className={styles.row}>
+                  <div><small>Display name</small><strong>{signedInUser.displayName}</strong></div>
+                  <button ref={editButton} type="button" className={scene.control} onClick={openDisplayNameEditor}>Edit Display Name</button>
+                </div>
+              )}
+              {profileMessage && <p role={profileMessage.kind === "error" ? "alert" : "status"}>
+                {profileMessage.text} <RequestIdSupportText requestId={profileMessage.requestId} />
+              </p>}
+              <div className={styles.row}><div><small>Email address</small><strong>{signedInUser.email}</strong></div></div>
+              <Link className={scene.link} href="/security">Manage password, sessions and sign-ins <AccountIcon name="arrow" /></Link>
+            </>
+          ) : accountAccess}
+        </section>
+        <section id="settings-notifications" hidden={section !== "notifications"} aria-labelledby="notification-title">
+          <p className={scene.kicker}>Saved to your account</p>
+          <h2 id="notification-title">Notifications</h2>
+          <p>These preferences control which alerts you want. Email delivery depends on the configured provider.</p>
+          <Link className={scene.link} href="/wishlist">Review Wishlist alerts <AccountIcon name="arrow" /></Link>
+          {signedInUser && authToken ? (
+            <NotificationPreferencesPanel key={consumerSessionRevision} authToken={authToken}
+              onAuthenticationRequired={handleNotificationAuthenticationRequired} onTokenChanged={setAuthToken} />
+          ) : accountAccess}
+        </section>
+        <section id="settings-appearance" hidden={section !== "appearance"} aria-labelledby="appearance-title">
+          <p className={scene.kicker}>This browser</p>
+          <h2 id="appearance-title">Appearance</h2>
+          {controls.map(item => (
+            <button className={styles.switchRow} type="button" role="switch" key={item.id}
+              aria-checked={displayedPreferences[item.id]} aria-labelledby={item.id + "-label"}
+              aria-describedby={item.id + "-description"} onClick={() => togglePreference(item.id)}>
+              <span><strong id={item.id + "-label"}>{item.label}</strong>
+                <small id={item.id + "-description"}>{item.description.replace("Device-local: ", "")}</small></span>
+              <span className={styles.switch} aria-hidden="true" />
+            </button>
+          ))}
+          {reducedMotion && <p>Your system’s reduced-motion preference takes priority.</p>}
+          <p role="status">{preferenceMessage}</p>
+        </section>
       </div>
-    </>
+    </div>
   );
 }

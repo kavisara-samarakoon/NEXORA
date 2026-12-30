@@ -12,11 +12,13 @@ import com.nexora.api.auth.session.RefreshSessionService;
 import com.nexora.api.users.UserAccountConflictException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -69,9 +71,9 @@ public class AuthController {
         browserRequestGuard.validate(servletRequest);
         abuseGuard.check(AuthAbuseLimit.REGISTER, request.email());
         try {
-            AuthResponse response = authService.register(request);
+            var response = authService.register(request);
             ResponseEntity<AuthResponse> result = withRefreshCookie(response, HttpStatus.CREATED);
-            securityEventService.recordRegisterSuccess(response.user().id());
+            securityEventService.recordRegisterSuccess(response.response().user().id());
             return result;
         } catch (UserAccountConflictException exception) {
             securityEventService.recordRegisterFailure(AuthSecurityEventReasonCode.DUPLICATE_ACCOUNT);
@@ -92,9 +94,9 @@ public class AuthController {
         browserRequestGuard.validate(servletRequest);
         abuseGuard.check(AuthAbuseLimit.LOGIN, request.emailOrUsername());
         try {
-            AuthResponse response = authService.login(request);
+            var response = authService.login(request);
             ResponseEntity<AuthResponse> result = withRefreshCookie(response, HttpStatus.OK);
-            securityEventService.recordLoginSuccess(response.user().id());
+            securityEventService.recordLoginSuccess(response.response().user().id());
             return result;
         } catch (AuthenticationFailedException exception) {
             securityEventService.recordLoginFailure(AuthSecurityEventReasonCode.INVALID_CREDENTIALS);
@@ -123,7 +125,7 @@ public class AuthController {
             throw exception;
         }
         try {
-            AuthResponse response = authService.refreshAccessToken(refreshToken.userId());
+            AuthResponse response = authService.refreshAccessToken(refreshToken.userId(), refreshToken.familyId());
             ResponseEntity<AuthResponse> result = ResponseEntity.ok()
                     .header(HttpHeaders.SET_COOKIE, refreshCookieService.issueCookie(refreshToken.token()))
                     .body(response);
@@ -140,10 +142,13 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<Void> logout(HttpServletRequest request) {
+    public ResponseEntity<Void> logout(HttpServletRequest request, Authentication authentication) {
         browserRequestGuard.validate(request);
         abuseGuard.check(AuthAbuseLimit.LOGOUT);
         securityEventService.recordLogoutRequested();
+        if (authentication != null && authentication.getDetails() instanceof UUID familyId) {
+            refreshSessionService.revokeFamily(userIdResolver.resolve(authentication), familyId);
+        }
         refreshSessionService.revokeIfPresent(refreshCookieService.readToken(request));
         ResponseEntity<Void> result = ResponseEntity.noContent()
                 .header(HttpHeaders.SET_COOKIE, refreshCookieService.clearCookie())
@@ -157,11 +162,27 @@ public class AuthController {
         return authService.currentUser(userIdResolver.resolve(authentication));
     }
 
-    private ResponseEntity<AuthResponse> withRefreshCookie(AuthResponse response, HttpStatus status) {
-        RefreshSessionService.IssuedRefreshToken refreshToken =
-                refreshSessionService.issue(response.user().id());
+    @PatchMapping("/me")
+    public AuthUserResponse updateMe(
+            Authentication authentication,
+            @Valid @RequestBody UpdateProfileRequest request) {
+        return authService.updateDisplayName(userIdResolver.resolve(authentication), request);
+    }
+
+    @PostMapping("/password")
+    public ResponseEntity<Void> changePassword(Authentication authentication, HttpServletRequest request,
+                                               @Valid @RequestBody ChangePasswordRequest body) {
+        browserRequestGuard.validate(request);
+        long userId = userIdResolver.resolve(authentication);
+        abuseGuard.check(AuthAbuseLimit.PASSWORD, Long.toString(userId));
+        authService.changePassword(userId, (UUID) authentication.getDetails(), body);
+        securityEventService.recordPasswordChanged(userId);
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, refreshCookieService.clearCookie()).build();
+    }
+
+    private ResponseEntity<AuthResponse> withRefreshCookie(AuthService.SignIn signIn, HttpStatus status) {
         return ResponseEntity.status(status)
-                .header(HttpHeaders.SET_COOKIE, refreshCookieService.issueCookie(refreshToken.token()))
-                .body(response);
+                .header(HttpHeaders.SET_COOKIE, refreshCookieService.issueCookie(signIn.cookieToken()))
+                .body(signIn.response());
     }
 }

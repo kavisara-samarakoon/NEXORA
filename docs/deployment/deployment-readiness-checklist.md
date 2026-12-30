@@ -99,8 +99,8 @@ for the concrete Vercel / Render / Neon path; record evidence here after running
 - [ ] Backend access uses a least-privilege identity and encrypted transport
   verified using the selected service's actual settings.
 - [ ] Flyway migration ownership is single and explicit; migrations and JPA
-  validation pass on a disposable candidate database first, with exactly 12
-  successful versioned migrations (V1–V12), latest successful version `12`, and
+  validation pass on a disposable candidate database first, with exactly 15
+  successful versioned migrations (V1–V15), latest successful version `15`, and
   zero failed migrations.
 - [ ] Backup schedule, retention, encryption, deletion/export process, and restore
   test are documented and evidenced.

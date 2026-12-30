@@ -1,9 +1,9 @@
 package com.nexora.api.sentinel.gateway;
 
 import com.nexora.api.deals.Deal;
-import com.nexora.api.deals.DealCatalogService;
-import com.nexora.api.giveaways.Giveaway;
-import com.nexora.api.giveaways.GiveawayCatalogService;
+import com.nexora.api.deals.ExternalDealService;
+import com.nexora.api.giveaways.LiveGiveaway;
+import com.nexora.api.giveaways.LiveGiveawayService;
 import com.nexora.api.wishlist.UserWishlistService;
 import com.nexora.api.wishlist.WishlistAlertEventResponse;
 import com.nexora.api.wishlist.WishlistItem;
@@ -25,16 +25,16 @@ public class SentinelContextSummaryService {
     static final int MAX_PRICE_HISTORY_POINTS = 3;
 
     private final UserWishlistService userWishlistService;
-    private final DealCatalogService dealCatalogService;
-    private final GiveawayCatalogService giveawayCatalogService;
+    private final ExternalDealService externalDeals;
+    private final LiveGiveawayService giveawayFeed;
 
     public SentinelContextSummaryService(
             UserWishlistService userWishlistService,
-            DealCatalogService dealCatalogService,
-            GiveawayCatalogService giveawayCatalogService) {
+            ExternalDealService externalDeals,
+            LiveGiveawayService giveawayFeed) {
         this.userWishlistService = userWishlistService;
-        this.dealCatalogService = dealCatalogService;
-        this.giveawayCatalogService = giveawayCatalogService;
+        this.externalDeals = externalDeals;
+        this.giveawayFeed = giveawayFeed;
     }
 
     public SentinelContextSummary summarize(long userId, SentinelInsightContext context) {
@@ -97,7 +97,8 @@ public class SentinelContextSummaryService {
     }
 
     private SentinelContextSummary dealsSummary() {
-        List<Deal> allDeals = dealCatalogService.getDeals();
+        var snapshot = externalDeals.currentSnapshot();
+        List<Deal> allDeals = snapshot.offers();
         List<SentinelDealContext> deals = allDeals.stream()
                 .sorted(Comparator.comparingInt(Deal::discountValue).reversed())
                 .limit(MAX_DEALS)
@@ -106,18 +107,16 @@ public class SentinelContextSummaryService {
         return new SentinelContextSummary(
                 SentinelInsightContext.DEALS,
                 0, 0, 0, allDeals.size(), 0,
-                List.of(), List.of(), deals, List.of());
+                List.of(), List.of(), deals, List.of(), snapshot.fetchedAt(), null);
     }
 
     private SentinelContextSummary generalSummary(long userId) {
         List<WishlistItem> wishlistItems = userWishlistService.getWishlistItems(userId);
-        List<Deal> deals = dealCatalogService.getDeals();
-        List<Giveaway> giveaways = giveawayCatalogService.getGiveaways();
-        List<Giveaway> liveGiveaways = giveaways.stream()
-                .filter(giveaway -> "live".equalsIgnoreCase(giveaway.status()))
-                .toList();
+        var deals = externalDeals.currentSnapshot();
+        var giveaways = giveawayFeed.currentSnapshot();
+        List<LiveGiveaway> liveGiveaways = giveaways.offers();
         List<SentinelGiveawayContext> selectedGiveaways = liveGiveaways.stream()
-                .sorted(Comparator.comparingInt(Giveaway::daysRemaining))
+                .sorted(Comparator.comparing(LiveGiveaway::endsAtUtc, Comparator.nullsLast(Comparator.naturalOrder())))
                 .limit(MAX_GIVEAWAYS)
                 .map(SentinelContextSummaryService::giveawayContext)
                 .toList();
@@ -127,9 +126,9 @@ public class SentinelContextSummaryService {
                 wishlistItems.size(),
                 (int) wishlistItems.stream().filter(WishlistItem::alertActive).count(),
                 0,
-                deals.size(),
+                deals.offers().size(),
                 liveGiveaways.size(),
-                List.of(), List.of(), List.of(), selectedGiveaways);
+                List.of(), List.of(), List.of(), selectedGiveaways, deals.fetchedAt(), giveaways.fetchedAt());
     }
 
     private static SentinelPriceHistoryContext priceContext(WishlistPriceHistoryPoint point) {
@@ -165,13 +164,13 @@ public class SentinelContextSummaryService {
                 deal.category());
     }
 
-    private static SentinelGiveawayContext giveawayContext(Giveaway giveaway) {
+    private static SentinelGiveawayContext giveawayContext(LiveGiveaway giveaway) {
         return new SentinelGiveawayContext(
                 giveaway.title(),
                 giveaway.platformLabel(),
-                giveaway.timer(),
+                giveaway.endsAtUtc() == null ? "unknown" : giveaway.endsAtUtc().toString(),
                 giveaway.daysRemaining(),
-                giveaway.originalPrice(),
-                giveaway.tag());
+                giveaway.worth(),
+                giveaway.type());
     }
 }

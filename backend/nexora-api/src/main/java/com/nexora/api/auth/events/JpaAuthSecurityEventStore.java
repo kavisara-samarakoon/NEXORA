@@ -10,7 +10,7 @@ import java.util.Objects;
 
 @Component
 @Profile("dev")
-public class JpaAuthSecurityEventStore implements AuthSecurityEventStore {
+public class JpaAuthSecurityEventStore implements AuthSecurityEventStore, AccountActivity {
 
     private final AuthSecurityEventRepository repository;
 
@@ -21,6 +21,11 @@ public class JpaAuthSecurityEventStore implements AuthSecurityEventStore {
     @Override
     public AuthSecurityEvent save(AuthSecurityEvent event) {
         return repository.saveAndFlush(event);
+    }
+
+    @Override
+    public List<AuthSecurityEvent> recentFor(long userId) {
+        return repository.findTop12ByUserIdAndEventTypeInOrderByOccurredAtDescIdDesc(userId, VISIBLE);
     }
 
     @Override

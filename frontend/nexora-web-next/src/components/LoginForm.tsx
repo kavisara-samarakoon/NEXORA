@@ -4,7 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { login, normalizeAuthError, type LoginPayload } from "@/lib/auth";
-import { startAuthSession } from "@/lib/auth-client";
+import {
+  commitAuthCredentialTransition,
+  isAuthSessionInvalidatedError,
+  withAuthCredentialTransition,
+} from "@/lib/auth-client";
 import AuthPasswordField from "@/components/AuthPasswordField";
 import { authFieldError } from "@/lib/auth-form";
 import styles from "./ProductFeedback.module.css";
@@ -36,12 +40,13 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
     };
 
     try {
-      const response = await login(payload);
-      startAuthSession(response);
-
-      form.reset();
-      router.replace(returnTo);
+      await withAuthCredentialTransition(() => login(payload), (result) => {
+        commitAuthCredentialTransition(result);
+        form.reset();
+        router.replace(returnTo);
+      });
     } catch (error) {
+      if (isAuthSessionInvalidatedError(error)) return;
       const details = normalizeAuthError(error);
       setErrorDetails({
         message: details.message,
@@ -54,6 +59,7 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
 
   return (
     <form
+      method="post"
       className={`auth-form ${styles.form}`}
       aria-busy={isSubmitting}
       aria-describedby={errorDetails ? "login-form-error" : undefined}
@@ -71,11 +77,9 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
           type="text"
           autoComplete="username"
           placeholder="player@example.com"
-          aria-describedby="login-identifier-hint"
           maxLength={320}
           required
         />
-        <small className="ux-helper" id="login-identifier-hint">Use the email address or username you registered with NEXORA.</small>
       </div>
 
       <AuthPasswordField mode="login" />

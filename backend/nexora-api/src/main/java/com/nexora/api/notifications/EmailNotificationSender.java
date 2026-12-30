@@ -34,8 +34,11 @@ public class EmailNotificationSender implements NotificationSender {
             return;
         }
 
-        String recipient = account.get().getEmail().trim();
-        String subject = subjectPrefix() + " Target reached: " + display(request.itemTitle());
+        sendTo(account.get().getEmail().trim(), request);
+    }
+
+    void sendTo(String recipient, AlertNotificationRequest request) {
+        String subject = subjectPrefix() + " Target reached: " + display(request.itemTitle()).replaceAll("[\\r\\n]", " ");
         String body = """
                 Your NEXORA wishlist target has been reached.
 
@@ -63,8 +66,7 @@ public class EmailNotificationSender implements NotificationSender {
     }
 
     private void handleMissingRecipient(AlertNotificationRequest request) {
-        String message = "No active user email was found for target-reached alert userId="
-                + request.userId();
+        String message = "No active recipient for target-reached alert";
         if (properties.getEmail().isFailOnMissingRecipient()) {
             throw new IllegalStateException(message);
         }

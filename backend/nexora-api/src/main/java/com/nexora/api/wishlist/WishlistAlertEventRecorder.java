@@ -1,6 +1,9 @@
 package com.nexora.api.wishlist;
 
 import com.nexora.api.notifications.AlertNotificationRequest;
+import com.nexora.api.notifications.DeliveryQueue;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import com.nexora.api.notifications.NotificationDispatcher;
 import com.nexora.api.notifications.preferences.NotificationPreferenceResponse;
 import com.nexora.api.notifications.preferences.UserNotificationPreferenceService;
@@ -23,21 +26,51 @@ public class WishlistAlertEventRecorder {
     private final NotificationDispatcher notificationDispatcher;
     private final UserNotificationPreferenceService notificationPreferenceService;
 
-    public WishlistAlertEventRecorder(
+    private final DeliveryQueue deliveries;
+
+    @Autowired
+    public WishlistAlertEventRecorder(WishlistAlertEventRepository repository, DeliveryQueue deliveries) {
+        this.wishlistAlertEventRepository = repository;
+        this.deliveries = deliveries;
+        this.notificationDispatcher = null;
+        this.notificationPreferenceService = null;
+    }
+
+    WishlistAlertEventRecorder(
             WishlistAlertEventRepository wishlistAlertEventRepository,
             NotificationDispatcher notificationDispatcher,
             UserNotificationPreferenceService notificationPreferenceService) {
+        this.deliveries = null;
         this.wishlistAlertEventRepository = wishlistAlertEventRepository;
         this.notificationDispatcher = notificationDispatcher;
         this.notificationPreferenceService = notificationPreferenceService;
     }
 
-    public void recordTargetReachedEvent(
+    @Transactional
+    public boolean recordTargetReachedEvent(
             long userId,
             WishlistItem item,
             WishlistAlertEvaluation evaluation) {
+        return recordTargetReachedEvent(userId, item, evaluation, null);
+    }
+
+    @Transactional
+    public boolean recordTargetReachedEvent(
+            long userId,
+            WishlistItem item,
+            WishlistAlertEvaluation evaluation,
+            String observationSource) {
         if (!evaluation.targetReached()) {
-            return;
+            return false;
+        }
+
+        boolean verified = WishlistRefreshSupport.isVerifiedProviderSource(observationSource);
+        if (verified && (!observationSource.equals(item.getPriceSource())
+                || !WishlistRefreshSupport.isUsdEligible(item.getCurrency())
+                || !WishlistAlertEvaluator.evaluate(
+                        item.getCurrentPrice(), item.getTargetPrice(), item.isAlertActive(), item.getCurrency()
+                ).targetReached())) {
+            return false;
         }
 
         WishlistAlertEvent savedEvent = wishlistAlertEventRepository.saveAndFlush(
@@ -52,14 +85,25 @@ public class WishlistAlertEventRecorder {
                         evaluation.state(),
                         true,
                         evaluation.message(),
+                        "not-delivered",
+                        observationSource,
                         null
                 ));
+
+        if (!verified) {
+            return true;
+        }
+
+        if (deliveries != null) {
+            deliveries.enqueue(savedEvent);
+            return true;
+        }
 
         try {
             NotificationPreferenceResponse preferences =
                     notificationPreferenceService.getPreferences(savedEvent.getUserId());
             if (!preferences.emailEnabled() || !preferences.targetReachedEnabled()) {
-                return;
+                return true;
             }
 
             AlertNotificationRequest notificationRequest = new AlertNotificationRequest(
@@ -80,5 +124,6 @@ public class WishlistAlertEventRecorder {
                     savedEvent.getWishlistItemId()
             );
         }
+        return true;
     }
 }

@@ -69,7 +69,7 @@ class LocalSentinelGatewayProviderTests {
 
         assertAll(
                 () -> assertTrue(response.answer().contains("1 bounded deal summaries")),
-                () -> assertTrue(response.answer().contains("12 currently available")),
+                () -> assertTrue(response.answer().contains("12 offers on the cached CheapShark first page.")),
                 () -> assertFalse(response.answer().contains("Tracked deal"))
         );
     }

@@ -63,20 +63,29 @@ public class AuthSecurityConfig {
                         .requestMatchers(HttpMethod.GET,
                                 "/api",
                                 "/api/health",
+                                "/api/health/ready",
+                                "/api/auth/capabilities",
                                 "/api/auth/csrf",
                                 "/api/deals",
                                 "/api/deals/external",
+                                "/api/deals/live",
                                 "/api/giveaways",
+                                "/api/giveaways/live",
                                 "/api/wishlist",
                                 "/api/dashboard/summary",
                                 "/api/security/status",
                                 "/api/sentinel/status",
                                 "/api/sentinel/demo").permitAll()
                         .requestMatchers(HttpMethod.POST,
+                                "/api/auth/recovery/request",
+                                "/api/auth/recovery/confirm",
                                 "/api/auth/register",
                                 "/api/auth/login",
                                 "/api/auth/refresh",
                                 "/api/auth/logout").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/verification/request",
+                                "/api/auth/verification/confirm").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/password", "/api/auth/sessions/revoke").authenticated()
                         .requestMatchers("/api/auth/me", "/api/me/**").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

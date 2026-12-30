@@ -57,6 +57,206 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/health/ready:
+    get:
+      operationId: getReadiness
+      tags: [Health]
+      summary: Check traffic readiness and required database schema in persistent profiles
+      responses:
+        "200":
+          description: Ready to accept requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [READY]}
+        "503":
+          description: Application or database unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [UNAVAILABLE]}
+
+  /api/auth/capabilities:
+    get:
+      operationId: getAccountCapabilities
+      tags: [Authentication]
+      summary: Enabled features only, without secrets or any guarantee of delivery
+      responses:
+        "200":
+          description: Public feature availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verification, recovery, alertEmail, scheduledRefresh]
+                properties:
+                  verification: {type: boolean}
+                  recovery: {type: boolean}
+                  alertEmail: {type: boolean}
+                  scheduledRefresh: {type: boolean}
+
+  /api/auth/recovery/request:
+    post:
+      operationId: requestPasswordRecovery
+      tags: [Authentication]
+      summary: Request an account code with the same response for every valid email address
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  writeOnly: true
+                  format: email
+                  maxLength: 320
+      responses:
+        "202":
+          description: Request acknowledged without confirming eligibility or delivery
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/recovery/confirm:
+    post:
+      operationId: confirmPasswordRecovery
+      tags: [Authentication]
+      summary: Consume the recovery code and revoke all sessions for the account
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, newPassword]
+              properties:
+                code:
+                  type: string
+                  writeOnly: true
+                  minLength: 43
+                  maxLength: 43
+                newPassword:
+                  type: string
+                  writeOnly: true
+                  format: password
+                  minLength: 8
+                  maxLength: 72
+                  description: Maximum 72 UTF-8 bytes
+      responses:
+        "204":
+          description: Code consumed successfully
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/verification/request:
+    post:
+      operationId: requestEmailVerification
+      tags: [Authentication]
+      summary: Request verification for the authenticated account
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      responses:
+        "202":
+          description: Request acknowledged without confirming eligibility or delivery
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
+  /api/auth/verification/confirm:
+    post:
+      operationId: confirmEmailVerification
+      tags: [Authentication]
+      summary: Verify the authenticated account using its single-use email code
+      description: Requires a matching CSRF pair and checks Origin or Referer when present. Codes expire in 15 minutes.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  writeOnly: true
+                  minLength: 43
+                  maxLength: 43
+      responses:
+        "204":
+          description: Code consumed successfully
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "429":
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer}
+        "503":
+          description: Account mail disabled or temporarily unavailable
+
   /api/deals:
     get:
       operationId: listDeals
@@ -104,6 +304,36 @@ paths:
             type: number
             format: double
             minimum: 0
+        - name: sortBy
+          in: query
+          required: false
+          description: Allowlisted sort mode (DealRating, Savings, Price, Metacritic, Recent, Title, Release, Reviews, Store).
+          schema:
+            type: string
+        - name: desc
+          in: query
+          required: false
+          description: Sort direction (1 descending, 0 ascending).
+          schema:
+            type: integer
+            format: int32
+        - name: storeId
+          in: query
+          required: false
+          description: Optional numeric store identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+        - name: pageNumber
+          in: query
+          required: false
+          description: Optional zero-based page number (0-20).
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            maximum: 20
       responses:
         "200":
           description: External or fallback deal records
@@ -113,6 +343,71 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Deal"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/deals/live:
+    get:
+      operationId: listLiveDealsCatalog
+      tags: [Catalog]
+      summary: Fetch live CheapShark deals with provider state, attribution, and store options
+      parameters:
+        - name: title
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 80
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 24
+        - name: upperPrice
+          in: query
+          required: false
+          schema:
+            type: number
+            format: double
+            minimum: 0
+        - name: sortBy
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: desc
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+        - name: storeId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+        - name: pageNumber
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            maximum: 20
+      responses:
+        "200":
+          description: Structured deals response with provider state and store filter metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalDealsCatalogResponse"
         "400":
           $ref: "#/components/responses/ValidationError"
         "500":
@@ -132,6 +427,34 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Giveaway"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/giveaways/live:
+    get:
+      operationId: listLiveGiveaways
+      tags: [Catalog]
+      summary: Fetch live game giveaways from GamerPower with status handling and attribution
+      parameters:
+        - name: platform
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Live giveaway feed with attribution and graceful unavailable metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LiveGiveawaysResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -301,6 +624,7 @@ paths:
       summary: Rotate a refresh session and issue a new access token
       description: >-
         Requires the refresh cookie and a matching CSRF header/cookie pair.
+        Reuse of a rotated token revokes the entire sign-in, including its access tokens.
         Origin or Referer is also checked when supplied.
       security:
         - CsrfTokenHeader: []
@@ -325,7 +649,8 @@ paths:
       summary: Revoke the presented refresh session and clear its cookie
       description: >-
         Requires a matching CSRF header/cookie pair. A presented refresh cookie
-        is revoked; logout remains safe when no refresh session is present.
+        is revoked along with its access tokens. An optional valid bearer also ends its own session.
+        Logout remains safe when no refresh session is present.
         Origin or Referer is also checked when supplied.
       security:
         - CsrfTokenHeader: []
@@ -338,6 +663,90 @@ paths:
               description: Clears the nexora_refresh_token cookie.
               schema:
                 type: string
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/auth/password:
+    post:
+      operationId: changeCurrentPassword
+      tags: [Authentication]
+      summary: Change the password and end all sessions
+      description: Requires the current password and a different new password. Both must fit 72 UTF-8 bytes. Clears the refresh cookie. Origin or Referer is checked when supplied.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  type: string
+                  format: password
+                  writeOnly: true
+                  minLength: 1
+                  maxLength: 72
+                newPassword:
+                  type: string
+                  format: password
+                  writeOnly: true
+                  minLength: 8
+                  maxLength: 72
+      responses:
+        "204":
+          description: Password changed and all access and refresh sessions revoked
+          headers:
+            Set-Cookie:
+              description: Clears the refresh cookie.
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/auth/sessions/revoke:
+    post:
+      operationId: revokeAccountSession
+      tags: [Authentication]
+      summary: End another session on this account
+      description: Use logout for the current session. Unknown and foreign identifiers produce the same no-op response. Origin or Referer is checked when supplied.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId:
+                  type: string
+                  format: uuid
+      responses:
+        "204":
+          description: The selected session is no longer active on this account
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/CsrfError"
         "429":
@@ -359,6 +768,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuthUserResponse"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateCurrentAccount
+      tags: [Authentication]
+      summary: Update the current account display name
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: Updated account-safe fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthUserResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/AuthenticationRequired"
         "500":
@@ -403,6 +837,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WishlistItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/wishlist/refresh:
+    post:
+      operationId: refreshCurrentUserWishlistPrices
+      tags: [Wishlist]
+      summary: Refresh linked wishlist items from CheapShark and evaluate targets
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: Resume after this wishlist item ID. Every page uses ascending ID order.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: Bounded refresh summary and updated wishlist items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserWishlistRefreshResponse"
         "400":
           $ref: "#/components/responses/ValidationError"
         "401":
@@ -515,6 +979,67 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "404":
           $ref: "#/components/responses/WishlistItemNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/security:
+    get:
+      operationId: getCurrentAccountSecurity
+      tags: [Security]
+      summary: Read the current account's active refresh session count and recent successful events
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Private activity ordered by newest event first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username, emailVerified, activeSessions, sessions, events]
+                properties:
+                  username:
+                    type: string
+                  emailVerified:
+                    type: boolean
+                  activeSessions:
+                    type: integer
+                    minimum: 0
+                  sessions:
+                    type: array
+                    description: Current sign-in first, then up to 11 others by latest refresh issuance. Identifiers are opaque selectors only.
+                    minItems: 1
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [sessionId, current, issuedAt, expiresAt]
+                      properties:
+                        sessionId:
+                          type: string
+                          format: uuid
+                        current:
+                          type: boolean
+                        issuedAt:
+                          type: string
+                          format: date-time
+                        expiresAt:
+                          type: string
+                          format: date-time
+                  events:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [type, occurredAt]
+                      properties:
+                        type:
+                          type: string
+                          enum: [REGISTER_SUCCESS, LOGIN_SUCCESS, REFRESH_SUCCESS, PASSWORD_CHANGED, SESSION_REVOKED, EMAIL_VERIFIED]
+                        occurredAt:
+                          type: string
+                          format: date-time
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -812,6 +1337,149 @@ components:
         dealUrl:
           type: [string, "null"]
           format: uri
+        thumbUrl:
+          type: [string, "null"]
+        currency:
+          type: string
+        gameId:
+          type: [string, "null"]
+        externalDealId:
+          type: [string, "null"]
+        steamAppId:
+          type: [string, "null"]
+        metacriticScore:
+          type: [integer, "null"]
+          format: int32
+        source:
+          type: [string, "null"]
+        observedAtUtc:
+          type: [string, "null"]
+          format: date-time
+
+    DealStoreOption:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+
+    ExternalDealsCatalogResponse:
+      type: object
+      required:
+        - deals
+        - source
+        - sourceAttribution
+        - sourceUrl
+        - currency
+        - cacheState
+        - lastRefreshedAtUtc
+        - availableStores
+      properties:
+        deals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Deal"
+        source:
+          type: string
+        sourceAttribution:
+          type: string
+        sourceUrl:
+          type: string
+        currency:
+          type: string
+        cacheState:
+          type: string
+        lastRefreshedAtUtc:
+          type: [string, "null"]
+          format: date-time
+        availableStores:
+          type: array
+          items:
+            $ref: "#/components/schemas/DealStoreOption"
+        notice:
+          type: [string, "null"]
+
+    LiveGiveaway:
+      type: object
+      required:
+        - id
+        - title
+        - description
+        - instructions
+        - platformLabel
+        - type
+        - status
+        - claimUrl
+        - source
+        - sourceAttribution
+      properties:
+        id:
+          type: integer
+          format: int64
+        title:
+          type: string
+        description:
+          type: string
+        instructions:
+          type: string
+        worth:
+          type: [string, "null"]
+        thumbnailUrl:
+          type: [string, "null"]
+        imageUrl:
+          type: [string, "null"]
+        platformLabel:
+          type: string
+        rawPlatforms:
+          type: [string, "null"]
+        type:
+          type: string
+        status:
+          type: string
+        publishedAtUtc:
+          type: [string, "null"]
+          format: date-time
+        endsAtUtc:
+          type: [string, "null"]
+          format: date-time
+        daysRemaining:
+          type: [integer, "null"]
+          format: int32
+        claimUrl:
+          type: [string, "null"]
+        source:
+          type: string
+        sourceAttribution:
+          type: string
+
+    LiveGiveawaysResponse:
+      type: object
+      required:
+        - giveaways
+        - source
+        - sourceAttribution
+        - sourceUrl
+        - cacheState
+      properties:
+        giveaways:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveGiveaway"
+        source:
+          type: string
+        sourceAttribution:
+          type: string
+        sourceUrl:
+          type: string
+        cacheState:
+          type: string
+        lastRefreshedAtUtc:
+          type: [string, "null"]
+          format: date-time
+        notice:
+          type: [string, "null"]
 
     Giveaway:
       type: object
@@ -1099,6 +1767,15 @@ components:
         displayName:
           type: string
 
+    UpdateProfileRequest:
+      type: object
+      required: [displayName]
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+
     AddWishlistItemRequest:
       type: object
       required: [title, store, currentPrice, targetPrice]
@@ -1133,6 +1810,18 @@ components:
         priority:
           type: [string, "null"]
           enum: [high, medium, low, null]
+        externalGameId:
+          type: [string, "null"]
+          maxLength: 80
+        externalDealId:
+          type: [string, "null"]
+          maxLength: 160
+        currency:
+          type: [string, "null"]
+          maxLength: 10
+        thumbUrl:
+          type: [string, "null"]
+          maxLength: 512
 
     UpdateWishlistAlertRequest:
       type: object
@@ -1184,8 +1873,69 @@ components:
           type: boolean
         priority:
           type: [string, "null"]
+        externalGameId:
+          type: [string, "null"]
+        externalDealId:
+          type: [string, "null"]
+        currency:
+          type: string
+        priceSource:
+          type: string
+        lowestEverSource:
+          type: string
+        thumbUrl:
+          type: [string, "null"]
         alertEvaluation:
           $ref: "#/components/schemas/WishlistAlertEvaluation"
+
+    UserWishlistRefreshResponse:
+      type: object
+      required:
+        - scannedItems
+        - matchedItems
+        - updatedItems
+        - observationsRecorded
+        - targetReachedEventsCreated
+        - unavailableItems
+        - provider
+        - currency
+        - refreshedAtUtc
+        - items
+      properties:
+        scannedItems:
+          type: integer
+          format: int32
+        matchedItems:
+          type: integer
+          format: int32
+        updatedItems:
+          type: integer
+          format: int32
+        observationsRecorded:
+          type: integer
+          format: int32
+        targetReachedEventsCreated:
+          type: integer
+          format: int32
+        unavailableItems:
+          type: integer
+          format: int32
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: [integer, "null"]
+          format: int64
+        provider:
+          type: string
+        currency:
+          type: string
+        refreshedAtUtc:
+          type: string
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WishlistItem"
 
     WishlistAlertEvaluation:
       type: object
@@ -1232,6 +1982,12 @@ components:
           type: boolean
         message:
           type: string
+        deliveryStatus:
+          type: string
+          enum: [not-delivered, pending, processing, delivered, failed]
+          description: Delivered records SMTP acceptance only. Failed includes unconfirmed handoffs.
+        observationSource:
+          type: [string, "null"]
         createdAt:
           type: string
           format: date-time
@@ -1268,6 +2024,10 @@ components:
           type: [string, "null"]
         source:
           type: string
+        externalGameId:
+          type: [string, "null"]
+        externalDealId:
+          type: [string, "null"]
         observedAt:
           type: string
           format: date-time

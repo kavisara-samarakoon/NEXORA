@@ -1,0 +1,194 @@
+/* Shared presentation for the two public discovery routes only. */
+.scene {
+  min-width: 0;
+  min-height: 100svh;
+  background: var(--nx-color-canvas);
+  color: var(--nx-color-text);
+  font-family: var(--nx-font-body);
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--nx-hairline);
+  background: var(--nx-glass-override, rgba(9, 9, 9, 0.94));
+  backdrop-filter: var(--nx-glass-effect, blur(12px));
+}
+
+.stage {
+  --discovery-gap: var(--nx-space-6);
+  --discovery-card-pad: var(--nx-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--discovery-gap);
+  margin-inline: auto;
+  width: min(100%, 1320px);
+  padding: clamp(24px, 4vw, 56px) clamp(16px, 3.2vw, 48px) var(--nx-space-16);
+  min-width: 0;
+}
+
+:global(html[data-nx-compact="true"]) .stage {
+  --discovery-gap: var(--nx-space-4);
+  --discovery-card-pad: var(--nx-space-4);
+}
+
+:global(html):has(.scene) { min-width: 0; }
+
+.title {
+  margin: 0;
+  font-size: clamp(2rem, 4.5vw, 4rem);
+  font-weight: 800;
+  letter-spacing: -0.047em;
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+}
+
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: var(--nx-space-2);
+  margin: 0;
+  color: var(--nx-color-peach);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+
+.eyebrowLine { width: 20px; height: 1px; flex: none; background: var(--nx-color-action); }
+
+.lede {
+  max-width: 66ch;
+  margin: 0;
+  color: var(--nx-color-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--discovery-gap);
+}
+
+.control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nx-space-2);
+  min-height: var(--nx-touch-target);
+  min-width: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--nx-hairline);
+  border-radius: 10px;
+  background: var(--nx-color-raised);
+  color: var(--nx-color-text);
+  cursor: pointer;
+  font: 650 0.82rem/1.35 var(--nx-font-body);
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-nx-motion="paused"])) .control {
+    transition: scale var(--nx-motion-feedback) var(--nx-ease-standard);
+  }
+  :global(html:not([data-nx-motion="paused"])) .control:active:not(:disabled) {
+    scale: 0.98;
+    transition-duration: var(--nx-motion-press);
+  }
+}
+
+.control:disabled {
+  cursor: default;
+  opacity: 1;
+  background: var(--nx-color-carbon);
+  color: var(--nx-color-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .control:hover:not(:disabled) { border-color: var(--nx-border-strong); }
+}
+
+.primary {
+  background: var(--nx-color-action);
+  color: var(--nx-color-action-ink);
+  border-color: transparent;
+}
+
+.selected {
+  color: var(--nx-color-info);
+  border-color: var(--nx-color-info);
+  background: var(--nx-color-surface);
+}
+
+.input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--nx-touch-target);
+  padding: 10px 12px;
+  border: 1px solid var(--nx-hairline);
+  border-radius: 10px;
+  background: var(--nx-color-carbon);
+  color: var(--nx-color-text);
+  font: 400 1rem/1.35 var(--nx-font-body);
+  color-scheme: dark;
+}
+
+.input::placeholder { color: var(--nx-color-muted); opacity: 1; }
+
+.scene :is(a, button, input, select, [tabindex]):focus-visible {
+  outline: var(--nx-outline-focus);
+  outline-offset: 3px;
+}
+
+.scene :global(.ux-state) {
+  min-width: 0;
+  padding: var(--nx-space-4);
+  border: 1px solid var(--nx-hairline);
+  border-radius: 14px;
+  background: var(--nx-color-surface);
+  color: var(--nx-color-text);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.scene :global(.ux-state__description) { color: var(--nx-color-secondary); }
+.scene :global(.ux-state__action) { min-height: var(--nx-touch-target); }
+.scene :global(.ux-state--grid) { grid-column: 1 / -1; }
+.scene :global(.request-id-support) { color: var(--nx-color-secondary); }
+
+.sentinel :global(.sentinel-button-shell) {
+  position: static;
+  display: block;
+  animation: none;
+  transform: none;
+}
+
+.sentinel :global(.sentinel-button) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  min-height: var(--nx-touch-target);
+  padding: 8px 12px;
+  border: 1px solid var(--nx-hairline);
+  border-radius: 10px;
+  background: var(--nx-color-surface);
+  box-shadow: none;
+  animation: none;
+}
+
+.sentinel :global(.sentinel-button > strong) {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+@media (width < 960px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (width < 580px) { .grid { grid-template-columns: minmax(0, 1fr); } }

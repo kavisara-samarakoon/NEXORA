@@ -27,7 +27,22 @@ public class UserAccount {
     private String username;
 
     @Column(name = "password_hash", nullable = false, length = 60)
-    private String passwordHash;
+    private volatile String passwordHash;
+
+    @Column(name = "email_verified_at")
+    private LocalDateTime emailVerifiedAt;
+
+    public void changePasswordHash(String encoded) {
+        passwordHash = encoded;
+    }
+
+    public void verifyEmail(LocalDateTime verifiedAt) {
+        emailVerifiedAt = verifiedAt;
+    }
+
+    public boolean emailVerified() {
+        return emailVerifiedAt != null;
+    }
 
     @Column(name = "display_name", nullable = false, length = 100)
     private String displayName;
@@ -93,6 +108,11 @@ public class UserAccount {
 
     public boolean isActive() {
         return active;
+    }
+
+    public void updateDisplayName(String displayName) {
+        this.displayName = displayName;
+        this.updatedAt = LocalDateTime.now(ZoneOffset.UTC);
     }
 
     void assignId(long id) {

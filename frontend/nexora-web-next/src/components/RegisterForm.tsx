@@ -4,7 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { normalizeAuthError, register, type RegisterPayload } from "@/lib/auth";
-import { startAuthSession } from "@/lib/auth-client";
+import {
+  commitAuthCredentialTransition,
+  isAuthSessionInvalidatedError,
+  withAuthCredentialTransition,
+} from "@/lib/auth-client";
 import AuthPasswordField from "@/components/AuthPasswordField";
 import { authFieldError } from "@/lib/auth-form";
 import styles from "./ProductFeedback.module.css";
@@ -38,12 +42,13 @@ export default function RegisterForm({ returnTo }: { returnTo: string }) {
     };
 
     try {
-      const response = await register(payload);
-      startAuthSession(response);
-
-      form.reset();
-      router.replace(returnTo);
+      await withAuthCredentialTransition(() => register(payload), (result) => {
+        commitAuthCredentialTransition(result);
+        form.reset();
+        router.replace(returnTo);
+      });
     } catch (error) {
+      if (isAuthSessionInvalidatedError(error)) return;
       const details = normalizeAuthError(error);
       setErrorDetails({
         message: details.message,
@@ -56,6 +61,7 @@ export default function RegisterForm({ returnTo }: { returnTo: string }) {
 
   return (
     <form
+      method="post"
       className={`auth-form ${styles.form}`}
       aria-busy={isSubmitting}
       aria-describedby={errorDetails ? "register-form-error" : undefined}
@@ -92,7 +98,7 @@ export default function RegisterForm({ returnTo }: { returnTo: string }) {
             aria-describedby="register-username-hint"
             required
           />
-          <small className="ux-helper" id="register-username-hint">Use 3–50 characters, excluding spaces at the start or end.</small>
+          <small className="ux-helper" id="register-username-hint">3–50 characters after trimming spaces.</small>
         </div>
       </div>
 

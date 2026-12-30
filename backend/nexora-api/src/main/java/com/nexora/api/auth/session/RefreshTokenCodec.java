@@ -41,10 +41,18 @@ public class RefreshTokenCodec {
             throw new IllegalArgumentException("Refresh token format is invalid");
         }
 
+        return digest(rawToken);
+    }
+
+    public String accountDigest(String scope, String value) {
+        return digest("account:" + scope + ":" + value);
+    }
+
+    private String digest(String rawToken) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
             mac.init(new SecretKeySpec(hashSecret, HMAC_ALGORITHM));
-            return toHex(mac.doFinal(rawToken.getBytes(StandardCharsets.US_ASCII)));
+            return toHex(mac.doFinal(rawToken.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException exception) {
             throw new IllegalStateException("Could not hash refresh token", exception);
         }

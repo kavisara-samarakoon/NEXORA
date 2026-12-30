@@ -1,6 +1,9 @@
 package com.nexora.api.auth.events;
 
 public enum AuthSecurityEventType {
+    EMAIL_VERIFIED,
+    PASSWORD_CHANGED,
+    SESSION_REVOKED,
     REGISTER_SUCCESS,
     REGISTER_FAILURE,
     LOGIN_SUCCESS,

@@ -1,200 +1,301 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ProductFeedRetry } from "@/components/ProductFeedNotice";
+import SentinelButton from "@/components/SentinelButton";
 import UxStatePanel from "@/components/UxStatePanel";
 import {
   giveawayFilters,
+  liveGiveawayPlatformFilters,
+  liveGiveawayTypeFilters,
   type Giveaway,
   type GiveawayFilter,
+  type LiveGiveaway,
+  type LiveGiveawaysCatalog,
 } from "@/data/giveaways";
-import type { GiveawaysResult } from "@/lib/api";
+import { getLiveGiveaways, type GiveawaysResult } from "@/lib/api";
 import styles from "@/components/GiveawaysProduct.module.css";
 
-function GiveawayCard({
-  giveaway,
-  reminderIsSet,
-  guideIsOpen,
-  onToggleGuide,
-  onToggleReminder,
-}: {
-  giveaway: Giveaway;
-  reminderIsSet: boolean;
-  guideIsOpen: boolean;
-  onToggleGuide: (giveawayId: number) => void;
-  onToggleReminder: (giveawayId: number) => void;
+type GiveawaysMode = "live" | "sample";
+
+function safeGamerPowerDestinationUrl(value: string | null | undefined) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    if (host !== "www.gamerpower.com" && host !== "gamerpower.com") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function safeGiveawayMediaUrl(value: string | null | undefined) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function formatGiveawayDate(value: string | null | undefined, fallback: string) {
+  if (!value) return fallback;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return fallback;
+  return new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(date);
+}
+
+function formatRefreshTimestamp(value: string | null | undefined) {
+  if (!value) return "Not refreshed yet";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unavailable";
+  return new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(date);
+}
+
+type Reward =
+  | { kind: "live"; giveaway: LiveGiveaway }
+  | { kind: "sample"; giveaway: Giveaway };
+
+function rewardKey(reward: Reward) {
+  return `${reward.kind}:${reward.giveaway.id}`;
+}
+
+function formatAvailability(giveaway: LiveGiveaway) {
+  const endDate = formatGiveawayDate(giveaway.endsAtUtc, "");
+  if (!endDate) return giveaway.endsAtUtc ? "End date unavailable" : "End date not supplied";
+  const prefix = giveaway.status === "expired" ? "Ended" : giveaway.status === "active" ? "Ends" : "Listed end date";
+  return `${prefix} ${endDate}`;
+}
+
+const availabilityLabels = {
+  active: "Active",
+  expired: "Expired",
+  unknown: "Status unknown",
+  sample: "Unverified sample",
+};
+
+function RewardImage({ src, title }: { src: string | null; title: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return <span className={styles.artworkCaption}>Artwork unavailable</span>;
+  // The server-rendered image can fail before its React error listener is attached.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt={`${title} cover artwork`} className={styles.cardMediaImg}
+    loading="lazy" decoding="async" referrerPolicy="no-referrer"
+    ref={(image) => {
+      if (image?.complete && image.naturalWidth === 0) setFailed(true);
+    }}
+    onError={() => setFailed(true)}
+  />;
+}
+
+function RewardCard({ reward, onView }: {
+  reward: Reward;
+  onView: (reward: Reward, trigger: HTMLButtonElement) => void;
 }) {
-  const titleId = `giveaway-title-${giveaway.id}`;
-  const guideId = `giveaway-guide-${giveaway.id}`;
+  const { giveaway } = reward;
+  const titleId = `giveaway-title-${reward.kind}-${giveaway.id}`;
+  const live = reward.kind === "live" ? reward.giveaway : null;
+  const status = live?.status ?? "sample";
+  const mediaUrl = live ? safeGiveawayMediaUrl(live.thumbnailUrl) ?? safeGiveawayMediaUrl(live.imageUrl) : null;
 
   return (
     <article className={styles.card} aria-labelledby={titleId}>
-      <div className={styles.cardAccent} aria-hidden="true" />
-
-      <div className={styles.cardHeader}>
-        <span className={styles.platform}>{giveaway.platformLabel}</span>
-        <span className={styles.tag}>Sample</span>
+      <div className={styles.cardMedia}>
+        {live
+          ? <RewardImage key={mediaUrl} src={mediaUrl} title={giveaway.title} />
+          : <span className={styles.artworkCaption}>Sample artwork unavailable</span>}
       </div>
+      <span className={styles.statusBadge} data-availability={status}>
+        {availabilityLabels[status]}
+      </span>
 
-      <h2 className={styles.cardTitle} id={titleId}>
-        {giveaway.title}
-      </h2>
-      <p className={styles.genre}>{giveaway.genre}</p>
-
-      <div className={styles.priceRow}>
-        <span className={styles.priceFree}>Sample entry</span>
-        <span className={styles.priceOriginal}>Sample list price {giveaway.originalPrice}</span>
-      </div>
-
-      <div className={styles.timerRow}>
-        <span className={styles.timerLabel}>
-          <span className={styles.timerDot} aria-hidden="true" />
-          {giveaway.timer}
-        </span>
-        <span className={`${styles.statusBadge} ${styles.statusPreview}`}>
-          Unverified sample
-        </span>
-      </div>
-
-      {guideIsOpen ? (
-        <div className={styles.guidePanel} id={guideId} role="status">
-          No verified claim destination, eligibility, region, entitlement type, or end date is
-          available for this sample. Verified claim links are future work.
-        </div>
-      ) : null}
-
-      <div className={styles.actions}>
+      <div className={styles.cardSummary}>
+        <h2 className={styles.cardTitle} id={titleId}>{giveaway.title}</h2>
+        <p className={styles.cardMetadata}>
+          {giveaway.platformLabel}{live?.type ? ` · ${live.type}` : ""}
+        </p>
+        <p className={styles.cardMetadata}>
+          {reward.kind === "live" ? formatAvailability(reward.giveaway) : reward.giveaway.timer}
+          {live?.worth ? ` · Listed value ${live.worth}` : ""}
+        </p>
         <button
-          className={guideIsOpen ? `${styles.claimButton} ${styles.claimButtonOpen}` : styles.claimButton}
+          className={styles.viewButton}
           type="button"
-          aria-controls={guideIsOpen ? guideId : undefined}
-          aria-expanded={guideIsOpen}
-          aria-label={`${guideIsOpen ? "Hide" : "Show"} availability note for ${giveaway.title}`}
-          onClick={() => onToggleGuide(giveaway.id)}
+          aria-haspopup="dialog"
+          aria-label={`${live?.status === "active" ? "View giveaway" : "Availability details"}: ${giveaway.title}`}
+          onClick={(event) => onView(reward, event.currentTarget)}
         >
-          Availability note
-        </button>
-        <button
-          className={
-            reminderIsSet
-              ? `${styles.reminderButton} ${styles.reminderButtonActive}`
-              : styles.reminderButton
-          }
-          type="button"
-          aria-pressed={reminderIsSet}
-          aria-label={`${reminderIsSet ? "Remove" : "Mark"} page-only preview reminder for ${giveaway.title}`}
-          title="Page-only preview; no reminder is saved and no notification will be sent"
-          onClick={() => onToggleReminder(giveaway.id)}
-        >
-          {reminderIsSet ? "Marked on page" : "Preview reminder"}
+          {live?.status === "active" ? "View Giveaway" : "Availability Details"}
+          <span aria-hidden="true">→</span>
         </button>
       </div>
     </article>
   );
 }
 
-function GiveawayNetworkStatus({ source, giveaways }: GiveawaysResult) {
-  const isApiSource = source === "api";
-  const platformAvailability = useMemo(() => {
-    const totalEntries = Math.max(giveaways.length, 1);
-    return Array.from(new Set(giveaways.map((item) => item.platform))).map((platform) => {
-      const entries = giveaways.filter((item) => item.platform === platform);
-      return {
-        platform,
-        name: entries[0]?.platformLabel ?? platform,
-        value: Math.round((entries.length / totalEntries) * 100),
-      };
-    });
-  }, [giveaways]);
+function RewardDialog({ reward, trigger, searchRef, reminderIsSet, reminderMessage, onToggleReminder, onClose }: {
+  reward: Reward;
+  trigger: HTMLButtonElement;
+  searchRef: RefObject<HTMLInputElement | null>;
+  reminderIsSet: boolean;
+  reminderMessage: string;
+  onToggleReminder: () => void;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const { giveaway } = reward;
+  const live = reward.kind === "live" ? reward.giveaway : null;
+  const destination = live ? safeGamerPowerDestinationUrl(live.claimUrl) : null;
 
-  const items = [
-    {
-      label: "Sample source",
-      value: isApiSource ? "Seeded backend catalog" : "Bundled fallback catalog",
-      badge: "Sample",
-    },
-    {
-      label: "Verification",
-      value: "No live offer verification",
-      badge: "Unverified",
-    },
-    {
-      label: "Claim links",
-      value: "No verified destinations",
-      badge: "Planned",
-    },
-    {
-      label: "Reminders",
-      value: "Page-only preview control",
-      badge: "Preview",
-    },
-  ] as const;
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const search = searchRef.current;
+    dialog.showModal();
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      dialog.close();
+      // A refresh can remove the trigger in the same React commit as the dialog.
+      queueMicrotask(() => {
+        const target = trigger.isConnected ? trigger : search;
+        if (!dialog.open && target?.isConnected) target.focus({ preventScroll: true });
+      });
+    };
+  }, [searchRef, trigger]);
 
   return (
-    <aside className={styles.network} aria-labelledby="giveaway-network-title">
-      <div className={styles.networkHeader}>
-        <span className={styles.networkHeaderIcon} aria-hidden="true" />
-        <div className={styles.networkHeaderCopy}>
-          <span>Sample catalog</span>
-          <h2 className={styles.networkTitle} id="giveaway-network-title">
-            Giveaway data status
-          </h2>
+    <dialog ref={dialogRef} className={styles.dialog} aria-labelledby="giveaway-detail-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <div className={styles.dialogHeader}>
+        <div>
+          <p className={styles.dialogEyebrow}>{availabilityLabels[live?.status ?? "sample"]}</p>
+          <h2 id="giveaway-detail-title">{giveaway.title}</h2>
         </div>
-        <span
-          className={
-            isApiSource
-              ? `${styles.networkLive} ${styles.networkLiveApi}`
-              : `${styles.networkLive} ${styles.networkLiveDemo}`
-          }
-        >
-          <span aria-hidden="true" />
-          Sample
-        </span>
+        <button className={styles.closeButton} type="button" ref={closeRef}
+          aria-label="Close giveaway details" onClick={onClose}>×</button>
       </div>
-
-      <div className={styles.networkItems}>
-        {items.map((item) => (
-          <div className={styles.networkItem} key={item.label}>
-            <span className={styles.networkItemIcon} aria-hidden="true" />
-            <span className={styles.networkItemCopy}>
-              <strong>{item.label}</strong>
-              <small>{item.value}</small>
-            </span>
-            <span className={styles.networkBadge}>{item.badge}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className={styles.networkPlatforms}>
-        <div className={styles.networkPlatformsLabel}>
-          <span>Platform distribution</span>
-          <strong>Sample entries</strong>
+      <div className={styles.dialogBody}>
+        {reward.kind === "live" ? (
+          <>
+            <p>{reward.giveaway.rawPlatforms || reward.giveaway.platformLabel} · {reward.giveaway.type} · {formatAvailability(reward.giveaway)}</p>
+            {reward.giveaway.publishedAtUtc ? <p>Published {formatGiveawayDate(reward.giveaway.publishedAtUtc, "Unknown")}</p> : null}
+            {reward.giveaway.description ? <p>{reward.giveaway.description}</p> : null}
+            {reward.giveaway.instructions ? (
+              <p><strong>Eligibility &amp; claim steps:</strong> {reward.giveaway.instructions}</p>
+            ) : <p>No additional eligibility instructions supplied. Check the provider listing for requirements.</p>}
+            <p>Check eligibility and current availability with GamerPower before claiming.</p>
+          </>
+        ) : (
+          <>
+            <p>{reward.giveaway.platformLabel} · {reward.giveaway.genre}</p>
+            <p>Sample list price {reward.giveaway.originalPrice}</p>
+            <p>No verified claim destination, eligibility, region, entitlement type, or end date is available for this sample.</p>
+          </>
+        )}
+        <div className={styles.dialogActions}>
+          {destination ? (
+            <a
+              className={live?.status === "active" ? styles.claimLinkButton : styles.reminderButton}
+              href={destination}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`${live?.status === "active" ? "Open giveaway" : "View provider listing"} for ${giveaway.title} on GamerPower in a new tab`}
+            >
+              {live?.status === "active" ? "Open Giveaway" : live?.status === "expired" ? "View expired listing" : "Check provider listing"}
+              <span aria-hidden="true">↗</span>
+            </a>
+          ) : live ? <p>Claim destination unavailable</p> : null}
+          <button className={styles.reminderButton} type="button" aria-pressed={reminderIsSet}
+            aria-describedby="giveaway-reminder-note"
+            aria-label={`${reminderIsSet ? "Remove" : "Mark"} page-only preview reminder for ${giveaway.title}`}
+            onClick={onToggleReminder}>
+            {reminderIsSet ? "Marked on page" : "Preview reminder"}
+          </button>
         </div>
-        <div className={styles.networkPlatformRows}>
-          {giveaways.length === 0 ? (
-            <p className={styles.networkEmptyNote}>No platform entries in this feed.</p>
-          ) : null}
-          {platformAvailability.map((platform) => (
-            <div className={styles.networkPlatformRow} key={platform.platform}>
-              <span>{platform.name}</span>
-              <div>
-                <span className={styles.networkPlatformFill} style={{ width: `${platform.value}%` }} />
-              </div>
-              <strong>{platform.value}%</strong>
-            </div>
-          ))}
-        </div>
+        <p id="giveaway-reminder-note" className={styles.reminderNote}>
+          This preview is page-only, so no reminder is saved and no notification will be sent.
+        </p>
+        <p className={styles.reminderNote} role="status">{reminderMessage}</p>
       </div>
-    </aside>
+    </dialog>
   );
 }
 
-export default function GiveawaysExplorer({ giveaways, source }: GiveawaysResult) {
+export default function GiveawaysExplorer({
+  giveaways,
+  source,
+  initialLiveCatalog,
+}: GiveawaysResult & { initialLiveCatalog?: LiveGiveawaysCatalog }) {
+  const [liveCatalog, setLiveCatalog] = useState<LiveGiveawaysCatalog | null>(
+    initialLiveCatalog ?? null,
+  );
+  const [mode, setMode] = useState<GiveawaysMode>(
+    initialLiveCatalog?.source === "gamerpower" ? "live" : "sample",
+  );
+  const [isRefreshingLive, setIsRefreshingLive] = useState(false);
+  const preferSample = useRef(false);
   const [activeFilter, setActiveFilter] = useState<GiveawayFilter>("All");
+  const [livePlatformFilter, setLivePlatformFilter] = useState<string>("All");
+  const [liveTypeFilter, setLiveTypeFilter] = useState<string>("All Types");
   const [searchQuery, setSearchQuery] = useState("");
-  const [reminders, setReminders] = useState<Set<number>>(() => new Set());
+  const [reminders, setReminders] = useState<Set<string>>(() => new Set());
   const [reminderMessage, setReminderMessage] = useState("");
-  const [openGuide, setOpenGuide] = useState<number | null>(null);
+  const [detail, setDetail] = useState<{ reward: Reward; trigger: HTMLButtonElement } | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const filterTrigger = useRef<HTMLElement>(null);
+
+  const isLiveMode = mode === "live" && liveCatalog?.source === "gamerpower";
+  const liveGiveaways = useMemo(
+    () => (isLiveMode ? liveCatalog.giveaways : []),
+    [isLiveMode, liveCatalog],
+  );
+
+  const filteredLiveGiveaways = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return liveGiveaways.filter((item) => {
+      const matchesSearch =
+        !query ||
+        item.title.toLowerCase().includes(query) ||
+        item.platformLabel.toLowerCase().includes(query) ||
+        (item.rawPlatforms ?? "").toLowerCase().includes(query) ||
+        item.type.toLowerCase().includes(query);
+      if (!matchesSearch) return false;
+      if (livePlatformFilter !== "All") {
+        const raw = (item.rawPlatforms ?? "").toLowerCase();
+        if (
+          item.platformLabel !== livePlatformFilter &&
+          !raw.includes(livePlatformFilter.toLowerCase())
+        ) {
+          return false;
+        }
+      }
+      if (liveTypeFilter !== "All Types" && item.type !== liveTypeFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [liveGiveaways, livePlatformFilter, liveTypeFilter, searchQuery]);
 
   const filteredGiveaways = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -212,7 +313,26 @@ export default function GiveawaysExplorer({ giveaways, source }: GiveawaysResult
     });
   }, [activeFilter, giveaways, searchQuery]);
 
-  function toggleReminder(giveawayId: number) {
+  async function refreshLiveFeed() {
+    preferSample.current = false;
+    setIsRefreshingLive(true);
+    try {
+      const updated = await getLiveGiveaways();
+      const nextMode = !preferSample.current && updated.source === "gamerpower" ? "live" : "sample";
+      setLiveCatalog(updated);
+      if (!preferSample.current) setMode(nextMode);
+      setDetail((current) => {
+        if (!current || current.reward.kind !== nextMode) return null;
+        if (current.reward.kind === "sample") return current;
+        const freshOffer = updated.giveaways.find((item) => item.id === current.reward.giveaway.id);
+        return freshOffer ? { ...current, reward: { kind: "live", giveaway: freshOffer } } : null;
+      });
+    } finally {
+      setIsRefreshingLive(false);
+    }
+  }
+
+  function toggleReminder(giveawayId: string) {
     const reminderAlreadySet = reminders.has(giveawayId);
     setReminderMessage(
       reminderAlreadySet
@@ -229,149 +349,188 @@ export default function GiveawaysExplorer({ giveaways, source }: GiveawaysResult
 
   function resetFilters() {
     setActiveFilter("All");
+    setLivePlatformFilter("All");
+    setLiveTypeFilter("All Types");
     setSearchQuery("");
   }
 
-  const platformCount = new Set(giveaways.map((giveaway) => giveaway.platform)).size;
-  const sourceLabel = source === "api" ? "Backend sample data" : "Fallback sample data";
+  const displayedCount = isLiveMode ? filteredLiveGiveaways.length : filteredGiveaways.length;
+  const totalCount = isLiveMode ? liveGiveaways.length : giveaways.length;
+  const providerUnavailable = liveCatalog?.source === "unavailable";
+  const selectedPlatform = isLiveMode ? livePlatformFilter : activeFilter;
+  const hasTypeFilter = isLiveMode && liveTypeFilter !== "All Types";
+
+  function selectSource(nextMode: GiveawaysMode) {
+    if (nextMode === "sample") {
+      preferSample.current = true;
+      setMode("sample");
+    } else if (liveCatalog?.source === "gamerpower") {
+      setMode("live");
+    } else {
+      void refreshLiveFeed();
+    }
+  }
+
+  function selectPlatform(platform: string) {
+    if (isLiveMode) setLivePlatformFilter(platform);
+    else setActiveFilter(platform as GiveawayFilter);
+  }
+
+  function viewReward(reward: Reward, trigger: HTMLButtonElement) {
+    setReminderMessage("");
+    setDetail({ reward, trigger });
+  }
 
   return (
     <>
-      <div className={styles.topGrid}>
-        <section className={styles.routeHero} aria-labelledby="giveaways-title">
-          <p className={styles.eyebrow}>
-            <span className={styles.eyebrowLine} aria-hidden="true" />
-            {source === "api" ? "Backend sample catalog" : "Fallback sample catalog"}
-          </p>
-          <h1 id="giveaways-title" className={styles.title}>
-            Giveaway Intelligence
-          </h1>
-          <p className={styles.lede}>
-            Explore seeded examples of a future giveaway catalog. These entries are not verified
-            offers and do not include claim destinations, eligibility, regions, entitlement types,
-            or end dates.
-          </p>
-          <div className={styles.statsRow} aria-label="Giveaway statistics">
-            <div className={styles.stat}>
-              <strong className={styles.statValue}>{giveaways.length}</strong>
-              <span className={styles.statLabel}>Sample entries</span>
-            </div>
-            <div className={styles.stat}>
-              <strong className={styles.statValue}>0</strong>
-              <span className={styles.statLabel}>Verified links</span>
-            </div>
-            <div className={styles.stat}>
-              <strong className={styles.statValue}>{platformCount}</strong>
-              <span className={styles.statLabel}>Platforms</span>
-            </div>
-          </div>
-        </section>
-
-        <GiveawayNetworkStatus giveaways={giveaways} source={source} />
-      </div>
-
-      <UxStatePanel
-        className="ux-state--compact giveaways-source-fallback"
-        description={source === "api"
-          ? "The backend returned seeded demonstration entries. NEXORA does not verify their availability and provides no claim links or claim-window data in v0.90."
-          : "The backend could not be reached, so bundled sample entries are shown. They are not verified offers and include no claim links or claim-window data."}
-        title={source === "api" ? "Unverified sample catalog" : "Fallback sample catalog"}
-        tone="fallback"
-      />
-
-      {reminderMessage ? (
-        <p className={styles.inlineStatus} role="status">
-          {reminderMessage}
-        </p>
-      ) : null}
-
       <section className={styles.filterPanel} aria-label="Search and filter giveaways">
-        <div className={styles.searchField}>
-          <span className={styles.searchIcon} aria-hidden="true">
-            🔍
-          </span>
-          <label className="sr-only" htmlFor="giveaway-search">
-            Search giveaways
-          </label>
-          <input
-            id="giveaway-search"
-            type="search"
-            placeholder="Search giveaways, platforms, genres…"
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-          {searchQuery ? (
-            <button
-              className={styles.searchClear}
-              type="button"
-              aria-label="Clear giveaway search"
-              onClick={() => setSearchQuery("")}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-          ) : null}
+        <div className={styles.toolbar}>
+          <div className={styles.searchField}>
+            <svg className={styles.searchIcon} viewBox="0 0 20 20" width="18" height="18"
+              fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.4" />
+              <path d="M13.2 13.2 17 17" strokeLinecap="round" />
+            </svg>
+            <label className="sr-only" htmlFor="giveaway-search">Search giveaways</label>
+            <input ref={searchRef} id="giveaway-search" className={styles.searchInput} type="search"
+              placeholder="Search giveaways…" value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)} />
+            {searchQuery ? (
+              <button className={styles.searchClear} type="button" aria-label="Clear giveaway search"
+                onClick={() => { setSearchQuery(""); searchRef.current?.focus(); }}>
+                <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+          </div>
+
+          <details className={styles.filters} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            filterTrigger.current?.focus();
+          }}>
+            <summary ref={filterTrigger} className={styles.filterToggle} aria-label="Filters" title="Filters">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor"
+                strokeWidth="1.5" aria-hidden="true">
+                <path d="M3 5h14M3 10h14M3 15h14M7 3v4m6 1v4m-5 1v4" strokeLinecap="round" />
+              </svg>
+            </summary>
+            <div className={styles.filterOptions}>
+              <label className={styles.selectControl}>
+                Platform
+                <select className={styles.input} value={selectedPlatform}
+                  onChange={(event) => selectPlatform(event.target.value)}>
+                  {(isLiveMode ? liveGiveawayPlatformFilters : giveawayFilters).map((platform) => (
+                    <option key={platform} value={platform}>{platform === "All" ? "All platforms" : platform}</option>
+                  ))}
+                </select>
+              </label>
+              {isLiveMode ? (
+                <label className={styles.selectControl}>
+                  Giveaway type
+                  <select className={styles.input} value={liveTypeFilter}
+                    onChange={(event) => setLiveTypeFilter(event.target.value)}>
+                    {liveGiveawayTypeFilters.map((type) => <option key={type} value={type}>{type}</option>)}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          </details>
         </div>
 
-        <div className={styles.chips} aria-label="Giveaway filters">
-          {giveawayFilters.map((filter) => (
-            <button
-              className={activeFilter === filter ? `${styles.chip} ${styles.chipActive}` : styles.chip}
-              type="button"
-              aria-pressed={activeFilter === filter}
-              key={filter}
-              onClick={() => setActiveFilter(filter)}
-            >
-              {filter}
+        <div className={styles.resultsBar}>
+          <span className={styles.resultsCount} role="status"><strong>{displayedCount}</strong> giveaway entries</span>
+          <label className={styles.sourceChoice}>
+            <span className="sr-only">Giveaway catalog source</span>
+            {isLiveMode ? <span className={styles.liveIndicator} aria-hidden="true" /> : null}
+            <select className={styles.sourceSelect} value={mode}
+              onChange={(event) => selectSource(event.target.value as GiveawaysMode)}>
+              <option value="live" disabled={isRefreshingLive}>Live Giveaways</option>
+              <option value="sample">Sample Catalog</option>
+            </select>
+          </label>
+          <div className={styles.providerStatus}>
+            <span className={styles.providerCopy} role="status">
+              <a className={styles.inlineLink} href="https://www.gamerpower.com" target="_blank" rel="noopener noreferrer">GamerPower.com</a>
+              {isRefreshingLive ? <span>Checking availability…</span> : isLiveMode ? (
+                <>
+                  <span>{liveCatalog.cacheState}</span>
+                  <span>Checked {formatRefreshTimestamp(liveCatalog.lastRefreshedAtUtc)}</span>
+                </>
+              ) : <span>{providerUnavailable ? "Live feed unavailable" : "Sample view"}</span>}
+            </span>
+            <button className={styles.refreshButton} type="button"
+              aria-label={providerUnavailable ? "Retry live giveaways" : "Refresh live giveaways"}
+              title={providerUnavailable ? "Retry live giveaways" : "Refresh live giveaways"}
+              disabled={isRefreshingLive} onClick={() => void refreshLiveFeed()}>
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor"
+                strokeWidth="1.5" aria-hidden="true">
+                <path d="M15 7a6 6 0 1 0 1 6M15 3v4h-4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              {providerUnavailable ? <span>Retry</span> : null}
             </button>
-          ))}
+          </div>
         </div>
+
+        {selectedPlatform !== "All" || hasTypeFilter ? (
+          <div className={styles.appliedFilters} aria-label="Applied filters">
+            {selectedPlatform !== "All" ? (
+              <button className={styles.chip} type="button" aria-label={`Clear platform filter: ${selectedPlatform}`}
+                onClick={() => { selectPlatform("All"); filterTrigger.current?.focus(); }}>{selectedPlatform} <span aria-hidden="true">×</span></button>
+            ) : null}
+            {hasTypeFilter ? (
+              <button className={styles.chip} type="button" aria-label={`Clear giveaway type filter: ${liveTypeFilter}`}
+                onClick={() => { setLiveTypeFilter("All Types"); filterTrigger.current?.focus(); }}>{liveTypeFilter} <span aria-hidden="true">×</span></button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {isLiveMode ? (
+          liveCatalog.cacheState === "stale" && liveCatalog.notice ? (
+            <p className={styles.notice} role="status"><strong>Showing cached GamerPower giveaways.</strong> {liveCatalog.notice}</p>
+          ) : null
+        ) : (
+          <p className={styles.notice} role="status">
+            {providerUnavailable ? <strong>Live giveaways unavailable. </strong> : null}
+            <strong>Unverified sample catalog.</strong> These are not verified offers and have no claim links or verified deadlines.
+            {providerUnavailable && liveCatalog.notice ? ` ${liveCatalog.notice}` : null}
+          </p>
+        )}
       </section>
 
-      <section className={styles.resultsSection} aria-label="Giveaway sample entries">
-        <div className={styles.resultsBar}>
-          <span>
-            <strong>{filteredGiveaways.length}</strong> giveaway entries
-          </span>
-          <span>{sourceLabel}</span>
-        </div>
+      <section className={styles.resultsSection}
+        aria-label={isLiveMode ? "Live giveaway entries" : "Giveaway sample entries"}>
+        <div className={styles.grid} aria-busy={isRefreshingLive}>
+          {isLiveMode
+            ? filteredLiveGiveaways.map((giveaway) => (
+                <RewardCard key={giveaway.id} reward={{ kind: "live", giveaway }} onView={viewReward} />
+              ))
+            : filteredGiveaways.map((giveaway) => (
+                <RewardCard key={`sample-${giveaway.id}`} reward={{ kind: "sample", giveaway }} onView={viewReward} />
+              ))}
 
-        <div className={styles.grid}>
-          {filteredGiveaways.map((giveaway) => (
-            <GiveawayCard
-              giveaway={giveaway}
-              reminderIsSet={reminders.has(giveaway.id)}
-              guideIsOpen={openGuide === giveaway.id}
-              key={giveaway.id}
-              onToggleGuide={(giveawayId) =>
-                setOpenGuide((current) => (current === giveawayId ? null : giveawayId))
-              }
-              onToggleReminder={toggleReminder}
-            />
-          ))}
-
-          {filteredGiveaways.length === 0 ? (
+          {displayedCount === 0 ? (
             <div className={styles.stateSlot}>
               <UxStatePanel
                 className="ux-state--grid giveaways-empty"
                 description={
-                  giveaways.length === 0
-                    ? source === "api"
-                      ? "The backend feed returned no displayed giveaway entries. This does not prove that no real-world promotions exist; confirm current availability with each store."
-                      : "No bundled local demo entries are available. This does not prove that stores have no active real-world promotions."
+                  totalCount === 0
+                    ? "The provider returned no displayed giveaway entries right now. Confirm current availability with each store or retry."
                     : (
                         <>
                           No entries in this displayed feed match{" "}
                           {searchQuery.trim() ? <>“{searchQuery.trim()}” and </> : null}
-                          the <strong>{activeFilter}</strong> filter. This filtered view does not describe
-                          every real-world promotion.
+                          the active filter.
                         </>
                       )
                 }
                 role="status"
-                title={giveaways.length === 0 ? "No giveaway entries available" : "No matching giveaways"}
+                title={totalCount === 0 ? "No giveaway entries available" : "No matching giveaways"}
                 tone="empty"
               >
-                {giveaways.length > 0 ? (
+                {totalCount > 0 ? (
                   <button className="ux-state__action" type="button" onClick={resetFilters}>
                     Reset search and filters
                   </button>
@@ -383,6 +542,16 @@ export default function GiveawaysExplorer({ giveaways, source }: GiveawaysResult
           ) : null}
         </div>
       </section>
+      <footer className={styles.footer}>
+        <span>{isLiveMode ? "Confirm offer availability and eligibility with the provider." : source === "api" ? "Seeded sample entries" : "Bundled sample entries"}</span>
+        <div className={styles.sentinelPlacement}><SentinelButton /></div>
+      </footer>
+      {detail ? (
+        <RewardDialog reward={detail.reward} trigger={detail.trigger} searchRef={searchRef}
+          reminderIsSet={reminders.has(rewardKey(detail.reward))}
+          reminderMessage={reminderMessage} onToggleReminder={() => toggleReminder(rewardKey(detail.reward))}
+          onClose={() => setDetail(null)} />
+      ) : null}
     </>
   );
 }
