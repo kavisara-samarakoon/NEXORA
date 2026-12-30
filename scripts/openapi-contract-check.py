@@ -8,8 +8,8 @@ import sys
 
 DEFAULT_CONTRACT = Path("docs/api/openapi.yaml")
 EXPECTED_INFO_VERSION = "0.38.0"
-EXPECTED_PATH_COUNT = 26
-EXPECTED_OPERATION_COUNT = 29
+EXPECTED_PATH_COUNT = 29
+EXPECTED_OPERATION_COUNT = 32
 
 EXPECTED_PATHS = {
     "/api",
@@ -29,6 +29,8 @@ EXPECTED_PATHS = {
     "/api/auth/login",
     "/api/auth/refresh",
     "/api/auth/logout",
+    "/api/auth/sessions/revoke",
+    "/api/auth/password",
     "/api/auth/me",
     "/api/me/wishlist",
     "/api/me/wishlist/refresh",
@@ -36,6 +38,7 @@ EXPECTED_PATHS = {
     "/api/me/wishlist/{id}/price-history",
     "/api/me/wishlist/{id}/alert",
     "/api/me/wishlist/{id}",
+    "/api/me/security",
     "/api/me/notification-preferences",
     "/api/me/sentinel/insight",
 }
@@ -67,6 +70,9 @@ EXPECTED_OPERATION_IDS = {
     "listCurrentUserWishlistPriceHistory",
     "updateCurrentUserWishlistAlert",
     "deleteCurrentUserWishlistItem",
+    "getCurrentAccountSecurity",
+    "changeCurrentPassword",
+    "revokeAccountSession",
     "getCurrentUserNotificationPreferences",
     "updateCurrentUserNotificationPreferences",
     "requestCurrentUserSentinelInsight",

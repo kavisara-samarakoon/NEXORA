@@ -9,6 +9,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
 
 class RefreshSessionServiceTests {
 
@@ -29,6 +32,38 @@ class RefreshSessionServiceTests {
                 Clock.offset(issuedClock, Duration.ofDays(8)));
 
         assertThrows(AuthenticationFailedException.class, () -> expiredService.rotate(token));
+    }
+
+    @Test
+    void concurrentRotationAllowsOneExchangeThenRetiresTheReusedFamily() throws Exception {
+        var properties = properties();
+        var store = new InMemoryRefreshSessionStore();
+        var service = new RefreshSessionService(store, new RefreshTokenCodec(properties), properties);
+        var original = service.issue(7L);
+        var separate = service.issue(7L);
+        CyclicBarrier start = new CyclicBarrier(2);
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.function.Supplier<String> attempt = () -> {
+                try {
+                    start.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    return service.rotate(original.token()).token();
+                } catch (AuthenticationFailedException rejected) {
+                    return null;
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            };
+            var first = CompletableFuture.supplyAsync(attempt, workers);
+            var second = CompletableFuture.supplyAsync(attempt, workers);
+            var results = java.util.stream.Stream.of(first.get(), second.get())
+                    .filter(java.util.Objects::nonNull).toList();
+            assertEquals(1, results.size());
+            assertThrows(AuthenticationFailedException.class, () -> service.rotate(results.get(0)));
+            assertEquals(separate.familyId(), service.rotate(separate.token()).familyId());
+        } finally {
+            workers.shutdownNow();
+        }
     }
 
     private static RefreshSessionProperties properties() {

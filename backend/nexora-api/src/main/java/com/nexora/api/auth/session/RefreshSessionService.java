@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.util.UUID;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 
@@ -40,13 +41,14 @@ public class RefreshSessionService {
     public IssuedRefreshToken issue(long userId) {
         LocalDateTime issuedAt = now();
         String rawToken = tokenCodec.generateToken();
+        UUID familyId = UUID.randomUUID();
         store.save(new RefreshSession(
                 userId,
                 tokenCodec.hash(rawToken),
                 issuedAt,
                 issuedAt.plus(properties.expiration()),
-                null));
-        return new IssuedRefreshToken(rawToken, userId);
+                null, familyId));
+        return new IssuedRefreshToken(rawToken, userId, familyId);
     }
 
     public IssuedRefreshToken rotate(String rawToken) {
@@ -59,7 +61,11 @@ public class RefreshSessionService {
                         issuedAt,
                         issuedAt.plus(properties.expiration()))
                 .orElseThrow(RefreshSessionService::invalidRefreshSession);
-        return new IssuedRefreshToken(successorToken, successor.getUserId());
+        return new IssuedRefreshToken(successorToken, successor.getUserId(), successor.getFamilyId());
+    }
+
+    public void revokeFamily(long userId, UUID familyId) {
+        store.revokeFamily(userId, familyId, now());
     }
 
     public void revokeIfPresent(String rawToken) {
@@ -83,6 +89,7 @@ public class RefreshSessionService {
         return new AuthenticationFailedException(INVALID_REFRESH_SESSION);
     }
 
-    public record IssuedRefreshToken(String token, long userId) {
+    public record IssuedRefreshToken(String token, long userId, UUID familyId) {
+        @Override public String toString() { return "IssuedRefreshToken[redacted]"; }
     }
 }

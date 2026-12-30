@@ -1,5 +1,8 @@
 package com.nexora.api.auth;
 
+import com.nexora.api.auth.session.RefreshSessionStore;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,7 +24,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    private final RefreshSessionStore sessions;
+
+    public JwtAuthenticationFilter(JwtService jwtService, RefreshSessionStore sessions) {
+        this.sessions = sessions;
         this.jwtService = jwtService;
     }
 
@@ -35,15 +41,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 && authorization.startsWith(BEARER_PREFIX)
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             String token = authorization.substring(BEARER_PREFIX.length()).trim();
-            jwtService.validateAndGetUserId(token).ifPresent(userId -> authenticate(userId.toString()));
+            jwtService.validate(token)
+                    .filter(access -> sessions.active(access.userId(), access.familyId(),
+                            LocalDateTime.now(ZoneOffset.UTC)).isPresent())
+                    .ifPresent(JwtAuthenticationFilter::authenticate);
         }
 
         filterChain.doFilter(request, response);
     }
 
-    private static void authenticate(String userId) {
+    private static void authenticate(JwtService.Access access) {
         UsernamePasswordAuthenticationToken authentication =
-                new UsernamePasswordAuthenticationToken(userId, null, Collections.emptyList());
+                new UsernamePasswordAuthenticationToken(Long.toString(access.userId()), null, Collections.emptyList());
+        authentication.setDetails(access.familyId());
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(authentication);
         SecurityContextHolder.setContext(context);

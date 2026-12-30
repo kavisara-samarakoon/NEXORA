@@ -53,12 +53,13 @@ public class JwtService {
         this.clock = clock;
     }
 
-    public String generateToken(UserAccount user) {
+    public String generateToken(UserAccount user, UUID familyId) {
         Instant issuedAt = clock.instant();
         Map<String, Object> header = Map.of("alg", JWT_ALGORITHM, "typ", "JWT");
         Map<String, Object> claims = Map.of(
                 "sub", user.getId().toString(),
                 "iss", ISSUER,
+                "sid", familyId.toString(),
                 "iat", issuedAt.getEpochSecond(),
                 "exp", issuedAt.plus(expiration).getEpochSecond(),
                 "jti", UUID.randomUUID().toString()
@@ -74,7 +75,9 @@ public class JwtService {
         }
     }
 
-    public Optional<Long> validateAndGetUserId(String token) {
+    public record Access(long userId, UUID familyId) {}
+
+    public Optional<Access> validate(String token) {
         try {
             String[] parts = token.split("\\.", -1);
             if (parts.length != 3) {
@@ -98,7 +101,8 @@ public class JwtService {
             }
 
             long userId = Long.parseLong(claims.path("sub").stringValue());
-            return userId > 0 ? Optional.of(userId) : Optional.empty();
+            UUID familyId = UUID.fromString(claims.path("sid").stringValue());
+            return userId > 0 ? Optional.of(new Access(userId, familyId)) : Optional.empty();
         } catch (Exception exception) {
             return Optional.empty();
         }

@@ -30,7 +30,7 @@ public class SentinelService {
             new SentinelCapability(2, "deal", "Deal Recommendation Support",
                     "Explore personalized deal suggestions, price insights, and sale guidance.", "orange"),
             new SentinelCapability(3, "shield", "Account Safety Guidance",
-                    "Review session activity, password strength, and connected-platform safety.", "green"),
+                    "Get general guidance on passwords, sign-ins and suspicious store links.", "green"),
             new SentinelCapability(4, "lock", "Cyber Security Awareness",
                     "Learn about phishing, safe store redirects, and gaming-account best practices.", "purple")
     );
@@ -38,9 +38,9 @@ public class SentinelService {
     public SentinelStatusResponse getStatus() {
         if (aiProperties.isGeminiConfigured()) {
             return new SentinelStatusResponse(
-                    "External AI ready",
+                    "Gemini configured",
                     "Connected",
-                    "Gemini enabled",
+                    "Availability checked per request",
                     "No chat history saved");
         }
         return new SentinelStatusResponse(
@@ -55,7 +55,7 @@ public class SentinelService {
         List<SentinelStatusItem> systemStatus = List.of(
                 new SentinelStatusItem(
                         "Assistant",
-                        geminiConfigured ? "External AI ready" : "Local NEXORA guidance",
+                        geminiConfigured ? "Gemini configured" : "Local NEXORA guidance",
                         geminiConfigured ? "Gemini" : "Local",
                         "blue",
                         "bot"),
@@ -68,7 +68,7 @@ public class SentinelService {
                 new SentinelStatusItem(
                         "Provider",
                         geminiConfigured
-                                ? "Gemini provider enabled"
+                                ? "Gemini provider configured"
                                 : "Local by default, external optional",
                         geminiConfigured ? "Enabled" : "Optional",
                         "purple",

@@ -15,6 +15,7 @@ public enum AuthSecurityEventReasonCode {
     REFRESH_RATE_LIMITED("refresh_rate_limited"),
     LOGOUT_RATE_LIMITED("logout_rate_limited"),
     AUTH_REJECTION_RATE_LIMITED("auth_rejection_rate_limited"),
+    ACCOUNT_RATE_LIMITED("account_rate_limited"),
     UNKNOWN("unknown");
 
     private final String code;

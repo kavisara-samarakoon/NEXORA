@@ -59,6 +59,7 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
 
   return (
     <form
+      method="post"
       className={`auth-form ${styles.form}`}
       aria-busy={isSubmitting}
       aria-describedby={errorDetails ? "login-form-error" : undefined}
@@ -76,11 +77,9 @@ export default function LoginForm({ returnTo }: { returnTo: string }) {
           type="text"
           autoComplete="username"
           placeholder="player@example.com"
-          aria-describedby="login-identifier-hint"
           maxLength={320}
           required
         />
-        <small className="ux-helper" id="login-identifier-hint">Use the email address or username you registered with NEXORA.</small>
       </div>
 
       <AuthPasswordField mode="login" />

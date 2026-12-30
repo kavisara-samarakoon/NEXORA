@@ -3,6 +3,9 @@ package com.nexora.api.auth.abuse;
 import com.nexora.api.auth.events.AuthSecurityEventReasonCode;
 
 public enum AuthAbuseLimit {
+    PASSWORD(AuthSecurityEventReasonCode.ACCOUNT_RATE_LIMITED),
+    CHALLENGE(AuthSecurityEventReasonCode.ACCOUNT_RATE_LIMITED),
+    REVOKE(AuthSecurityEventReasonCode.ACCOUNT_RATE_LIMITED),
     REGISTER(AuthSecurityEventReasonCode.REGISTER_RATE_LIMITED),
     LOGIN(AuthSecurityEventReasonCode.LOGIN_RATE_LIMITED),
     REFRESH(AuthSecurityEventReasonCode.REFRESH_RATE_LIMITED),

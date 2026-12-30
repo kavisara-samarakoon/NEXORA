@@ -58,8 +58,8 @@ class SentinelGeminiGatewayApiEndpointTests {
 
         mockMvc.perform(get("/api/sentinel/status"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.aiStatus").value("External AI ready"))
-                .andExpect(jsonPath("$.geminiApi").value("Gemini enabled"));
+                .andExpect(jsonPath("$.aiStatus").value("Gemini configured"))
+                .andExpect(jsonPath("$.geminiApi").value("Availability checked per request"));
     }
 
     private String register() throws Exception {

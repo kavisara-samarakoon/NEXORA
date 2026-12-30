@@ -3,6 +3,7 @@ package com.nexora.api;
 import com.nexora.api.deals.CheapSharkDealClient;
 import com.nexora.api.deals.CheapSharkDealResponse;
 import com.nexora.api.deals.CheapSharkStoreResponse;
+import com.nexora.api.deals.ExternalDealService;
 import com.nexora.api.deals.ExternalDealsCache;
 import com.nexora.api.giveaways.GamerPowerClientException;
 import com.nexora.api.giveaways.GamerPowerGiveawayClient;
@@ -19,6 +20,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -38,6 +42,9 @@ class LiveDealsAndGiveawaysEndpointTests {
     private GamerPowerGiveawayClient gamerPowerGiveawayClient;
 
     @Autowired
+    private ExternalDealService externalDeals;
+
+    @Autowired
     private ExternalDealsCache externalDealsCache;
 
     @Autowired
@@ -47,6 +54,25 @@ class LiveDealsAndGiveawaysEndpointTests {
     void resetCaches() {
         externalDealsCache.clear();
         liveGiveawayService.clearCache();
+    }
+
+    @Test
+    void sentinelReadsOnlyTheDefaultDiscoverySnapshotsWithoutProviderCalls() throws Exception {
+        assertTrue(externalDeals.currentSnapshot().offers().isEmpty());
+        assertTrue(liveGiveawayService.currentSnapshot().offers().isEmpty());
+        verifyNoInteractions(cheapSharkDealClient, gamerPowerGiveawayClient);
+        when(cheapSharkDealClient.getDeals(12, null, null)).thenReturn(List.of(
+                new CheapSharkDealResponse("Example", "1", "5.00", "10.00", "50", "91", "8", "deal42")));
+        when(cheapSharkDealClient.getStores()).thenReturn(List.of(new CheapSharkStoreResponse("1", "Steam", 1)));
+        when(gamerPowerGiveawayClient.getGiveaways(null, null)).thenReturn(List.of(
+                new GamerPowerGiveawayResponse(91L, "Example Key", "$9.99", null, null, "Game", "Claim",
+                        "https://www.gamerpower.com/open/example", "2026-11-24 08:00:00", "Game", "PC, Steam",
+                        "2099-01-01 00:00:00", 20, "Active", "https://www.gamerpower.com/example", null)));
+
+        mockMvc.perform(get("/api/deals/live").param("pageSize", "12")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/giveaways/live")).andExpect(status().isOk());
+        assertEquals("Example", externalDeals.currentSnapshot().offers().get(0).title());
+        assertEquals("Example Key", liveGiveawayService.currentSnapshot().offers().get(0).title());
     }
 
     @Test
@@ -91,6 +117,7 @@ class LiveDealsAndGiveawaysEndpointTests {
                 .andExpect(jsonPath("$.deals[0].metacriticScore").value(95))
                 .andExpect(jsonPath("$.deals[0].currency").value("USD"))
                 .andExpect(jsonPath("$.deals[0].source").value("cheapshark"));
+        assertTrue(externalDeals.currentSnapshot().offers().isEmpty());
     }
 
     @Test
@@ -131,6 +158,7 @@ class LiveDealsAndGiveawaysEndpointTests {
                 .andExpect(jsonPath("$.giveaways.length()").value(1))
                 .andExpect(jsonPath("$.giveaways[0].claimUrl").value("https://www.gamerpower.com/open/test-indie-key"));
 
+        assertTrue(liveGiveawayService.currentSnapshot().offers().isEmpty());
         when(gamerPowerGiveawayClient.getGiveaways("gog", null))
                 .thenThrow(new GamerPowerClientException("Upstream error"));
 

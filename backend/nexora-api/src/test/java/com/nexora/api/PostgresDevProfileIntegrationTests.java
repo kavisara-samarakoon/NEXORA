@@ -1,5 +1,9 @@
 package com.nexora.api;
 
+import com.nexora.api.auth.AccountChallenges;
+import com.nexora.api.auth.AccountChallenges.Purpose;
+import com.nexora.api.auth.session.RefreshSessionService;
+import com.nexora.api.auth.session.RefreshSessionStore;
 import com.nexora.api.auth.events.AuthSecurityEventReasonCode;
 import com.nexora.api.auth.events.AuthSecurityEventService;
 import com.nexora.api.auth.events.AuthSecurityEventStore;
@@ -55,6 +59,31 @@ class PostgresDevProfileIntegrationTests {
     @Autowired
     private UserWishlistService wishlist;
 
+    @Test
+    @Transactional
+    void challengesAreHashedSingleUseAndPurposeBound(@Autowired AccountChallenges challenges,
+            @Autowired RefreshSessionService refresh, @Autowired RefreshSessionStore store) {
+        String email = "challenge-" + java.util.UUID.randomUUID() + "@example.com";
+        long id = jdbcTemplate.queryForObject("""
+                insert into users (email, username, password_hash, display_name)
+                values (?, ?, 'fixture', 'Tester') returning id
+                """, Long.class, email, java.util.UUID.randomUUID().toString());
+        var session = refresh.issue(id);
+        var secret = new java.util.concurrent.atomic.AtomicReference<String>();
+        AccountChallenges.Delivery capture = (recipient, purpose, token) -> secret.set(token);
+        challenges.request(email, Purpose.VERIFY_EMAIL, capture);
+        String verify = secret.get();
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "select count(*) from account_challenges where token_hash = ?", Integer.class, verify));
+        assertTrue(!challenges.consume(verify, Purpose.RESET_PASSWORD, "another-password"));
+        assertTrue(challenges.consume(verify, Purpose.VERIFY_EMAIL, null));
+        assertTrue(!challenges.consume(verify, Purpose.VERIFY_EMAIL, null));
+        challenges.request(email, Purpose.RESET_PASSWORD, capture);
+        assertTrue(challenges.consume(secret.get(), Purpose.RESET_PASSWORD, "another-password"));
+        assertTrue(store.active(id, session.familyId(), LocalDateTime.now(java.time.ZoneOffset.UTC)).isEmpty());
+        assertTrue(!challenges.consume(secret.get(), Purpose.RESET_PASSWORD, "new-password"));
+    }
+
     @MockitoBean
     private CheapSharkDealClient cheapShark;
 
@@ -103,7 +132,7 @@ class PostgresDevProfileIntegrationTests {
                 where version is not null
                   and success = true
                 """, Long.class);
-        assertEquals(13L, successfulMigrations);
+        assertEquals(14L, successfulMigrations);
 
         String latestMigrationVersion = jdbcTemplate.queryForObject("""
                 select version
@@ -113,7 +142,7 @@ class PostgresDevProfileIntegrationTests {
                 order by installed_rank desc
                 limit 1
                 """, String.class);
-        assertEquals("13", latestMigrationVersion);
+        assertEquals("14", latestMigrationVersion);
 
         Integer requiredTableCount = jdbcTemplate.queryForObject("""
                 select count(*)
@@ -124,12 +153,13 @@ class PostgresDevProfileIntegrationTests {
                       'wishlist_items',
                       'wishlist_alert_events',
                       'auth_sessions',
+                      'account_challenges',
                       'auth_security_events',
                       'wishlist_price_history',
                       'notification_preferences'
                   )
                 """, Integer.class);
-        assertEquals(7, requiredTableCount);
+        assertEquals(8, requiredTableCount);
 
         Integer unsafeEventColumnCount = jdbcTemplate.queryForObject("""
                 select count(*)

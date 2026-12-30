@@ -1,41 +1,23 @@
 import type { Metadata } from "next";
 import CinematicTopNav from "@/components/CinematicTopNav";
-import ProductFeedNotice from "@/components/ProductFeedNotice";
 import SecurityCenter from "@/components/SecurityCenter";
-import SentinelButton from "@/components/SentinelButton";
-import { getSecurityStatus } from "@/lib/api";
 import { createPageMetadata } from "@/lib/metadata";
-import styles from "@/components/SecurityProduct.module.css";
+import scene from "@/components/AccountScene.module.css";
 
 export const metadata: Metadata = createPageMetadata({
-  title: "Cyber Security Command Center",
-  description: "Review gaming account protection, API safeguards, security activity, and network status in the NEXORA command center.",
+  title: "Account Security",
+  description: "Review recent sign-ins, session renewals and active sessions for your account.",
   path: "/security",
-  keywords: ["gaming account security", "cybersecurity dashboard", "account protection", "network security"],
+  keywords: ["NEXORA", "Account Security"],
 });
 
-export default async function SecurityPage() {
-  const { securityStatus, source } = await getSecurityStatus();
-
+export default function SecurityPage() {
   return (
-    <div className={styles.scene}>
-      <div className={styles.atmosphere} aria-hidden="true" />
-      <div className={styles.vignette} aria-hidden="true" />
-
-      <CinematicTopNav className={styles.productHeader} />
-
-      <main className={`${styles.stage} nx-page-reveal`} id="main-content" tabIndex={-1}>
-        <div className={styles.noticeArea}>
-          <ProductFeedNotice
-            label="Security"
-            source={source}
-          />
-        </div>
-
-        <SecurityCenter securityStatus={securityStatus} source={source} />
+    <div className={scene.scene}>
+      <CinematicTopNav className={scene.header} />
+      <main className={`${scene.stage} nx-page-reveal`} id="main-content" tabIndex={-1}>
+        <SecurityCenter />
       </main>
-
-      <SentinelButton />
     </div>
   );
 }

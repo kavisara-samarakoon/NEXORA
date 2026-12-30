@@ -6,12 +6,22 @@ import org.springframework.stereotype.Component;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import com.nexora.api.auth.AuthenticationFailedException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Component
 @Profile("!dev")
 public class InMemoryUserAccountStore implements UserAccountStore {
+
+    @Override
+    public synchronized <T> T withLockedAccount(long id, Function<UserAccount, T> operation) {
+        UserAccount account = findById(id)
+                .filter(UserAccount::isActive)
+                .orElseThrow(() -> new AuthenticationFailedException("Authentication is required"));
+        return operation.apply(account);
+    }
 
     private final AtomicLong ids = new AtomicLong();
     private final Map<Long, UserAccount> users = new ConcurrentHashMap<>();

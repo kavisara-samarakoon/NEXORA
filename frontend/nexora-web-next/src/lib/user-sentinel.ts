@@ -165,6 +165,7 @@ function responseError(
 export async function requestSentinelInsight(
   token: string,
   payload: SentinelInsightRequest,
+  signal?: AbortSignal,
 ): Promise<SentinelInsightResponse> {
   let response: Response;
 
@@ -177,7 +178,8 @@ export async function requestSentinelInsight(
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(SENTINEL_REQUEST_TIMEOUT_MS),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(SENTINEL_REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(SENTINEL_REQUEST_TIMEOUT_MS),
     });
   } catch {
     throw new SentinelInsightRequestError({

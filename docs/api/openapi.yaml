@@ -424,6 +424,7 @@ paths:
       summary: Rotate a refresh session and issue a new access token
       description: >-
         Requires the refresh cookie and a matching CSRF header/cookie pair.
+        Reuse of a rotated token revokes the entire sign-in, including its access tokens.
         Origin or Referer is also checked when supplied.
       security:
         - CsrfTokenHeader: []
@@ -448,7 +449,8 @@ paths:
       summary: Revoke the presented refresh session and clear its cookie
       description: >-
         Requires a matching CSRF header/cookie pair. A presented refresh cookie
-        is revoked; logout remains safe when no refresh session is present.
+        is revoked along with its access tokens. An optional valid bearer also ends its own session.
+        Logout remains safe when no refresh session is present.
         Origin or Referer is also checked when supplied.
       security:
         - CsrfTokenHeader: []
@@ -461,6 +463,90 @@ paths:
               description: Clears the nexora_refresh_token cookie.
               schema:
                 type: string
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/auth/password:
+    post:
+      operationId: changeCurrentPassword
+      tags: [Authentication]
+      summary: Change the password and end all sessions
+      description: Requires the current password and a different new password. Both must fit 72 UTF-8 bytes. Clears the refresh cookie. Origin or Referer is checked when supplied.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  type: string
+                  format: password
+                  writeOnly: true
+                  minLength: 1
+                  maxLength: 72
+                newPassword:
+                  type: string
+                  format: password
+                  writeOnly: true
+                  minLength: 8
+                  maxLength: 72
+      responses:
+        "204":
+          description: Password changed and all access and refresh sessions revoked
+          headers:
+            Set-Cookie:
+              description: Clears the refresh cookie.
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/CsrfError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/auth/sessions/revoke:
+    post:
+      operationId: revokeAccountSession
+      tags: [Authentication]
+      summary: End another session on this account
+      description: Use logout for the current session. Unknown and foreign identifiers produce the same no-op response. Origin or Referer is checked when supplied.
+      security:
+        - BearerAuth: []
+          CsrfTokenHeader: []
+          CsrfCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId:
+                  type: string
+                  format: uuid
+      responses:
+        "204":
+          description: The selected session is no longer active on this account
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/CsrfError"
         "429":
@@ -693,6 +779,65 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "404":
           $ref: "#/components/responses/WishlistItemNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/me/security:
+    get:
+      operationId: getCurrentAccountSecurity
+      tags: [Security]
+      summary: Read the current account's active refresh session count and recent successful events
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Private activity ordered by newest event first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username, activeSessions, sessions, events]
+                properties:
+                  username:
+                    type: string
+                  activeSessions:
+                    type: integer
+                    minimum: 0
+                  sessions:
+                    type: array
+                    description: Current sign-in first, then up to 11 others by latest refresh issuance. Identifiers are opaque selectors only.
+                    minItems: 1
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [sessionId, current, issuedAt, expiresAt]
+                      properties:
+                        sessionId:
+                          type: string
+                          format: uuid
+                        current:
+                          type: boolean
+                        issuedAt:
+                          type: string
+                          format: date-time
+                        expiresAt:
+                          type: string
+                          format: date-time
+                  events:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [type, occurredAt]
+                      properties:
+                        type:
+                          type: string
+                          enum: [REGISTER_SUCCESS, LOGIN_SUCCESS, REFRESH_SUCCESS, PASSWORD_CHANGED, SESSION_REVOKED]
+                        occurredAt:
+                          type: string
+                          format: date-time
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
         "500":
           $ref: "#/components/responses/InternalError"
 

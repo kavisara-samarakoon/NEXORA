@@ -393,6 +393,10 @@ async function sentinelChatHarness() {
       const submit = find(node => node.type === "form").props.onSubmit;
       return () => submit({ preventDefault() {} });
     },
+    cancelQuestion() {
+      render();
+      find(node => node.type === "button" && node.props.children.includes("Cancel")).props.onClick();
+    },
     submit(message) { return this.prepareSubmit(message)(); },
     dispose() { cells.forEach(cell => cell.cleanup?.()); },
     respond(path, value, status = 200, requestId = null, refreshCookie = null) {
@@ -7363,4 +7367,56 @@ test("FU01-R02: add-dialog lifecycle preserves same-session close/reopen safety 
       r2.dispose();
     }
   }
+});
+
+test("Batch 02 cancellation retires the pending Sentinel response and preserves the draft", async () => {
+  const h = await sentinelChatHarness();
+  try {
+    const finish = h.defer(insightPath);
+    const pending = h.submit("Compare games");
+    h.cancelQuestion();
+    finish(sentinelAnswer("Retired answer"));
+    await pending;
+    assert.equal(h.answer(), undefined);
+    assert.equal(h.input().value, "Compare games");
+    assert.equal(h.input().disabled, false);
+  } finally { h.restore(); }
+});
+
+test("Batch 02 security rejects ambiguous current sessions and oversize history", async () => {
+  const h = await sentinelChatHarness();
+  try {
+    const path = "/api/me/security";
+    const session = { sessionId: "01932408-2b30-44c5-a08b-0178e371cc70", current: true,
+      issuedAt: "2026-12-12T10:00:00Z", expiresAt: "2026-12-19T10:00:00Z" };
+    const account = { username: "owner", activeSessions: 1, sessions: [session], events: [] };
+    h.respond(path, account);
+    assert.deepEqual(await h.authApi.getAccountSecurity("owner-token"), account);
+    for (const malformed of [
+      { ...account, sessions: [{ ...session, current: false }] },
+      { ...account, activeSessions: 2, sessions: [session, { ...session, current: false }] },
+      { ...account, events: Array(13).fill({ type: "LOGIN_SUCCESS", occurredAt: session.issuedAt }) },
+    ]) {
+      h.respond(path, malformed);
+      await assert.rejects(h.authApi.getAccountSecurity("owner-token"),
+        error => error.details.code === "invalid_response");
+    }
+  } finally { h.restore(); }
+});
+
+test("Batch 02 a password change clears the original session and rejects stale operations", async () => {
+  const h = await sentinelChatHarness();
+  try {
+    const revision = h.auth.readAuthSessionRevision();
+    const path = "/api/auth/password";
+    const token = h.auth.readAuthToken();
+    h.respond(path, null, 204);
+    await h.auth.changeAccountPassword(revision, "old-password", "new-password");
+    assert.equal(h.auth.readAuthToken(), null);
+    assert.equal(h.calls.find(call => call.path === path).token, "Bearer " + token);
+    assert.ok(h.calls.some(call => call.path === "/api/auth/csrf"));
+    await assert.rejects(h.auth.changeAccountPassword(revision, "old-password", "new-password"),
+      h.auth.isAuthSessionInvalidatedError);
+    assert.equal(h.calls.filter(call => call.path === path).length, 1);
+  } finally { h.restore(); }
 });

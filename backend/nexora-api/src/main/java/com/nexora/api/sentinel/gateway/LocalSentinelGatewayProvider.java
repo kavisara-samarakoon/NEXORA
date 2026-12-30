@@ -76,7 +76,7 @@ public class LocalSentinelGatewayProvider implements SentinelGatewayProvider {
                             "Use Wishlist tracking when you prefer to wait for a target price."),
                     List.of(
                             "Review the current Deals page for available store data.",
-                            "Save a deal to Wishlist if you want NEXORA to track it."));
+                            "Add a game to Wishlist to track a target price."));
             case SECURITY -> new LocalGuidance(
                     "This is general local account-safety guidance. Sentinel has not inspected "
                             + "your devices, credentials, sessions, or account risk.",
@@ -85,7 +85,7 @@ public class LocalSentinelGatewayProvider implements SentinelGatewayProvider {
                             "Treat unexpected login links and store redirects as suspicious.",
                             "Log out sessions you do not recognize using the provider's official controls."),
                     List.of(
-                            "Review NEXORA's Security page for the implemented local safeguards.",
+                            "Open Security to review recent sign-ins and active sessions.",
                             "Contact the affected provider directly if you suspect account takeover."));
             case GENERAL -> new LocalGuidance(
                     generalAnswer(summary),
@@ -93,39 +93,43 @@ public class LocalSentinelGatewayProvider implements SentinelGatewayProvider {
                             "Choose Wishlist, Deals, or Security context for more focused guidance.",
                             "Verify important purchase and account decisions against current source data."),
                     List.of(
-                            "Explore the existing NEXORA feature pages for live local data.",
-                            "Review the Gemini provider safeguards before enabling it locally."));
+                            "Open Deals to compare the current store prices.",
+                            "Check giveaway deadlines and eligibility on the official listing."));
         };
     }
 
     private static String wishlistAnswer(SentinelContextSummary summary) {
         if (!summary.hasWishlistItems()) {
-            return "The deterministic local provider found no active personal wishlist items in "
-                    + "the bounded NEXORA summary. It does not perform AI analysis or change your wishlist.";
+            return "You have no active personal wishlist items. Add a game and set a target price to start tracking.";
         }
-        return "The deterministic local provider received a bounded summary of "
-                + summary.activeWishlistItems() + " active wishlist item(s), including up to "
-                + "five tracked prices, alerts, and limited recent snapshots. It does not perform "
-                + "AI analysis or change your wishlist.";
+        return "You have " + summary.activeWishlistItems() + " active wishlist item"
+                + (summary.activeWishlistItems() == 1 ? "" : "s") + ". Alerts are enabled on "
+                + summary.activeAlerts() + " of them. Recorded alert events: " + summary.alertEventCount() + ".";
     }
 
     private static String dealsAnswer(SentinelContextSummary summary) {
         if (!summary.hasDeals()) {
-            return "The deterministic local provider found no current deal summaries. It does not "
-                    + "call an external AI or activate a new deal-data provider.";
+            if (summary.dealsFetchedAt() != null) {
+                return "The CheapShark page fetched at " + summary.dealsFetchedAt()
+                        + " contained no matching offers for bounded deal summaries.";
+            }
+            return "No fresh CheapShark offers are available for bounded deal summaries. "
+                    + "Refresh the feeds or check Deals directly.";
         }
-        return "The deterministic local provider received " + summary.deals().size()
-                + " bounded deal summaries from " + summary.publicDealCount()
-                + " currently available NEXORA deal(s). Verify prices on the official store; this "
-                + "provider does not perform AI analysis or activate another data provider.";
+        int largestDiscount = summary.deals().stream().mapToInt(SentinelDealContext::discountValue).max().orElse(0);
+        return "The largest discount in this snapshot is " + largestDiscount + "%. "
+                + "I compared " + summary.deals().size() + " bounded deal summaries from "
+                + summary.publicDealCount() + " offers on the cached CheapShark first page."
+                + (summary.dealsFetchedAt() == null ? "" : " Fetched at " + summary.dealsFetchedAt() + ".");
     }
 
     private static String generalAnswer(SentinelContextSummary summary) {
-        return "The deterministic local provider received high-level NEXORA counts for "
-                + summary.activeWishlistItems() + " wishlist item(s), "
-                + summary.publicDealCount() + " public deal(s), and "
-                + summary.liveGiveawayCount() + " live giveaway(s), plus only a bounded giveaway "
-                + "summary. No Gemini or other external AI provider is active.";
+        return "Your high-level NEXORA counts include " + summary.activeWishlistItems()
+                + " tracked games and " + summary.activeAlerts() + " active alerts. "
+                + (summary.dealsFetchedAt() == null ? "CheapShark snapshot unavailable. "
+                    : summary.publicDealCount() + " CheapShark offers on the first page at " + summary.dealsFetchedAt() + ". ")
+                + (summary.giveawaysFetchedAt() == null ? "GamerPower snapshot unavailable."
+                    : summary.liveGiveawayCount() + " active GamerPower giveaways at " + summary.giveawaysFetchedAt() + ".");
     }
 
     private record LocalGuidance(

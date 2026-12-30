@@ -706,31 +706,32 @@ export async function getSecurityStatus(): Promise<SecurityStatusResult> {
   }
 }
 
+export async function getSentinelStatus(): Promise<SentinelStatus | null> {
+  try {
+    const response = await fetch(buildApiUrl("/api/sentinel/status"), {
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return null;
+    const status: unknown = await response.json();
+    return isSentinelStatus(status) ? status : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getSentinel(): Promise<SentinelResult> {
   try {
-    const [statusResponse, demoResponse] = await Promise.all([
-      fetch(buildApiUrl("/api/sentinel/status"), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(3000),
-      }),
+    const [statusData, demoResponse] = await Promise.all([
+      getSentinelStatus(),
       fetch(buildApiUrl("/api/sentinel/demo"), {
         cache: "no-store",
         signal: AbortSignal.timeout(3000),
       }),
     ]);
-
-    if (!statusResponse.ok || !demoResponse.ok) {
-      throw new Error(
-        `Sentinel API returned status ${statusResponse.status}/${demoResponse.status}`,
-      );
-    }
-
-    const [statusData, demoData]: [unknown, unknown] = await Promise.all([
-      statusResponse.json(),
-      demoResponse.json(),
-    ]);
-
-    if (!isSentinelStatus(statusData) || !isSentinelDemo(demoData)) {
+    if (!statusData || !demoResponse.ok) throw new Error("Sentinel unavailable");
+    const demoData: unknown = await demoResponse.json();
+    if (!isSentinelDemo(demoData)) {
       throw new Error("Sentinel API returned an unexpected response");
     }
 

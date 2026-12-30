@@ -83,6 +83,8 @@ public class AuthAbuseControlProperties {
     public int boundedMaxAttempts(AuthAbuseLimit limit) {
         int configured = switch (limit) {
             case REGISTER -> registerMaxAttempts;
+            case PASSWORD, CHALLENGE -> Math.min(5, loginMaxAttempts);
+            case REVOKE -> logoutMaxAttempts;
             case LOGIN -> loginMaxAttempts;
             case REFRESH -> refreshMaxAttempts;
             case LOGOUT -> logoutMaxAttempts;

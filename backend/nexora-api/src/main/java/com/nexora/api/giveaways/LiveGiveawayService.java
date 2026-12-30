@@ -97,6 +97,19 @@ public class LiveGiveawayService {
         }
     }
 
+    public record Snapshot(List<LiveGiveaway> offers, Instant fetchedAt) {}
+
+    public Snapshot currentSnapshot() {
+        if (!properties.isEnabled() || !properties.getCache().isEnabled()) return new Snapshot(List.of(), null);
+        CacheEntry entry = getFreshEntry(new CacheKey("", ""));
+        if (entry == null) return new Snapshot(List.of(), null);
+        Instant now = clock.instant();
+        return new Snapshot(entry.giveaways().stream()
+                .filter(item -> "active".equals(item.status()))
+                .filter(item -> item.endsAtUtc() == null || item.endsAtUtc().isAfter(now))
+                .toList(), entry.fetchedAtUtc());
+    }
+
     public synchronized void clearCache() {
         cache.clear();
     }

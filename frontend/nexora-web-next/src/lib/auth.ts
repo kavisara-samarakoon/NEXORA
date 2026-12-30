@@ -119,6 +119,13 @@ function responseError(
     );
   }
 
+  if (status === 429) {
+    return new AuthRequestError({
+      status, code: backendCode || "rate_limited",
+      message: "Too many attempts. Wait a moment before trying again.",
+    }, requestId);
+  }
+
   if (status === 409) {
     return new AuthRequestError(
       {
@@ -172,7 +179,9 @@ async function authRequest(
     response = await fetch(buildApiUrl(path), {
       ...init,
       cache: "no-store",
-      signal: AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS),
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS),
     });
   } catch {
     throw new AuthRequestError({
@@ -225,7 +234,8 @@ export function getCsrfToken(): Promise<string> {
 }
 
 async function stateChangingAuthRequest(
-  path: "/api/auth/login" | "/api/auth/register" | "/api/auth/refresh" | "/api/auth/logout",
+  path: "/api/auth/login" | "/api/auth/register" | "/api/auth/refresh" | "/api/auth/logout"
+    | "/api/auth/password" | "/api/auth/sessions/revoke",
   init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> },
 ): Promise<unknown> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -309,8 +319,9 @@ export async function refreshSession(): Promise<AuthResponse | null> {
   return data;
 }
 
-export async function logoutSession(): Promise<void> {
+export async function logoutSession(token?: string | null): Promise<void> {
   await stateChangingAuthRequest("/api/auth/logout", {
+    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
     method: "POST",
   });
 }
@@ -367,4 +378,79 @@ export function normalizeAuthError(error: unknown): AuthError {
     message: "Something went wrong while authenticating. Please try again.",
     requestId: null,
   };
+}
+
+export type SecurityEvent = {
+  type: "LOGIN_SUCCESS" | "REGISTER_SUCCESS" | "REFRESH_SUCCESS" | "PASSWORD_CHANGED" | "SESSION_REVOKED";
+  occurredAt: string;
+};
+
+export type AccountSession = {
+  sessionId: string;
+  current: boolean;
+  issuedAt: string;
+  expiresAt: string;
+};
+
+function isAccountSession(value: unknown): value is AccountSession {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<AccountSession>;
+  return typeof item.sessionId === "string"
+    && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(item.sessionId)
+    && typeof item.current === "boolean" && typeof item.issuedAt === "string"
+    && typeof item.expiresAt === "string" && Date.parse(item.expiresAt) > Date.parse(item.issuedAt);
+}
+
+export type AccountSecurity = {
+  sessions: AccountSession[];
+  username: string;
+  activeSessions: number;
+  events: SecurityEvent[];
+};
+
+function isSecurityEvent(event: unknown): event is SecurityEvent {
+  if (!event || typeof event !== "object") return false;
+  const { type, occurredAt } = event as Partial<SecurityEvent>;
+  return (type === "LOGIN_SUCCESS" || type === "REGISTER_SUCCESS" || type === "REFRESH_SUCCESS"
+    || type === "PASSWORD_CHANGED" || type === "SESSION_REVOKED")
+    && typeof occurredAt === "string" && Number.isFinite(Date.parse(occurredAt));
+}
+
+export async function getAccountSecurity(token: string, signal?: AbortSignal): Promise<AccountSecurity> {
+  const data = await authRequest("/api/me/security", {
+    signal,
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+  }) as Partial<AccountSecurity> | null;
+  if (!data || typeof data.username !== "string" || !data.username.trim()
+      || typeof data.activeSessions !== "number" || !Number.isSafeInteger(data.activeSessions)
+      || !Array.isArray(data.sessions) || data.sessions.length > 12 || data.activeSessions < data.sessions.length
+      || !data.sessions.every(isAccountSession) || data.sessions.filter(s => s.current).length !== 1
+      || new Set(data.sessions.map(s => s.sessionId)).size !== data.sessions.length
+      || !Array.isArray(data.events) || data.events.length > 12
+      || !data.events.every(isSecurityEvent)) {
+    throw new AuthRequestError({
+      status: null,
+      code: "invalid_response",
+      message: "Your security activity could not be read. Try refreshing.",
+    });
+  }
+  return { username: data.username, sessions: data.sessions, activeSessions: data.activeSessions, events: data.events };
+}
+
+async function securityAction(path: "/api/auth/password" | "/api/auth/sessions/revoke",
+  token: string, body: Record<string, string>) {
+  await stateChangingAuthRequest(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function revokeSession(token: string, sessionId: string) {
+  return securityAction("/api/auth/sessions/revoke", token, { sessionId });
+}
+
+export function changePassword(token: string, currentPassword: string, newPassword: string) {
+  return securityAction("/api/auth/password", token, { currentPassword, newPassword });
 }

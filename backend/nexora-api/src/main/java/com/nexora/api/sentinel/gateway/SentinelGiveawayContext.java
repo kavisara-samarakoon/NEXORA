@@ -4,7 +4,7 @@ public record SentinelGiveawayContext(
         String title,
         String platformLabel,
         String timer,
-        int daysRemaining,
+        Integer daysRemaining,
         String originalPrice,
         String tag) {
 }

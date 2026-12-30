@@ -79,6 +79,7 @@ public class AuthSecurityConfig {
                                 "/api/auth/login",
                                 "/api/auth/refresh",
                                 "/api/auth/logout").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/password", "/api/auth/sessions/revoke").authenticated()
                         .requestMatchers("/api/auth/me", "/api/me/**").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

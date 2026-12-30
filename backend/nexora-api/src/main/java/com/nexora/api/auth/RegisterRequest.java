@@ -9,4 +9,10 @@ public record RegisterRequest(
         @NotBlank @Size(min = 3, max = 50) String username,
         @NotBlank @Size(max = 100) String displayName,
         @NotBlank @Size(min = 8, max = 72) String password) {
+    public RegisterRequest {
+        if (username != null) username = username.trim();
+        if (displayName != null) displayName = displayName.trim();
+    }
+
+    @Override public String toString() { return "RegisterRequest[redacted]"; }
 }

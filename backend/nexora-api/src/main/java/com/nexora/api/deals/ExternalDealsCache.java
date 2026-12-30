@@ -46,6 +46,16 @@ public class ExternalDealsCache {
         return entry;
     }
 
+    // Snapshot reads must preserve expired entries for the provider's stale fallback.
+    synchronized ExternalDealsCacheEntry<List<CheapSharkDealResponse>> freshPage(ExternalDealsCacheKey key) {
+        var entry = deals.get(key);
+        return isFresh(entry) ? entry : null;
+    }
+
+    synchronized Map<String, String> freshStores() {
+        return isFresh(storeLookup) ? storeLookup.value() : null;
+    }
+
     public synchronized void putDeals(
             ExternalDealsCacheKey key,
             List<CheapSharkDealResponse> responses) {

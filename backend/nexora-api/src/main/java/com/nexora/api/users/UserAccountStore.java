@@ -1,8 +1,11 @@
 package com.nexora.api.users;
 
 import java.util.Optional;
+import java.util.function.Function;
 
 public interface UserAccountStore {
+
+    <T> T withLockedAccount(long id, Function<UserAccount, T> operation);
 
     UserAccount save(UserAccount user);
 

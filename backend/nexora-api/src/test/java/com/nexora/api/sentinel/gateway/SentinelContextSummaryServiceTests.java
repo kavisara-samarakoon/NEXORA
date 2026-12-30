@@ -1,9 +1,9 @@
 package com.nexora.api.sentinel.gateway;
 
 import com.nexora.api.deals.Deal;
-import com.nexora.api.deals.DealCatalogService;
-import com.nexora.api.giveaways.Giveaway;
-import com.nexora.api.giveaways.GiveawayCatalogService;
+import com.nexora.api.deals.ExternalDealService;
+import com.nexora.api.giveaways.LiveGiveaway;
+import com.nexora.api.giveaways.LiveGiveawayService;
 import com.nexora.api.wishlist.UserWishlistService;
 import com.nexora.api.wishlist.WishlistAlertEvaluation;
 import com.nexora.api.wishlist.WishlistAlertEventResponse;
@@ -31,8 +31,8 @@ import static org.mockito.Mockito.when;
 class SentinelContextSummaryServiceTests {
 
     private final UserWishlistService wishlistService = mock(UserWishlistService.class);
-    private final DealCatalogService dealService = mock(DealCatalogService.class);
-    private final GiveawayCatalogService giveawayService = mock(GiveawayCatalogService.class);
+    private final ExternalDealService dealService = mock(ExternalDealService.class);
+    private final LiveGiveawayService giveawayService = mock(LiveGiveawayService.class);
     private final SentinelContextSummaryService service = new SentinelContextSummaryService(
             wishlistService, dealService, giveawayService);
 
@@ -92,11 +92,12 @@ class SentinelContextSummaryServiceTests {
         List<Deal> deals = IntStream.rangeClosed(1, 8)
                 .mapToObj(index -> deal(index, index * 10))
                 .toList();
-        List<Giveaway> giveaways = IntStream.rangeClosed(1, 7)
-                .mapToObj(index -> giveaway(index, "live"))
+        List<LiveGiveaway> giveaways = IntStream.rangeClosed(1, 7)
+                .mapToObj(index -> giveaway(index, "active"))
                 .toList();
-        when(dealService.getDeals()).thenReturn(deals);
-        when(giveawayService.getGiveaways()).thenReturn(giveaways);
+        var fetched = java.time.Instant.parse("2026-12-01T12:20:00Z");
+        when(dealService.currentSnapshot()).thenReturn(new ExternalDealService.Snapshot(deals, fetched));
+        when(giveawayService.currentSnapshot()).thenReturn(new LiveGiveawayService.Snapshot(giveaways, fetched));
         when(wishlistService.getWishlistItems(userId)).thenReturn(List.of(
                 wishlistItem(1, "Tracked 1", "Steam"),
                 wishlistItem(2, "Tracked 2", "GOG")));
@@ -108,6 +109,9 @@ class SentinelContextSummaryServiceTests {
 
         assertAll(
                 () -> assertEquals(8, dealSummary.publicDealCount()),
+                () -> assertEquals(fetched, dealSummary.dealsFetchedAt()),
+                () -> assertEquals(fetched, generalSummary.giveawaysFetchedAt()),
+                () -> assertTrue(generalSummary.toPromptText().contains(fetched.toString())),
                 () -> assertEquals(5, dealSummary.deals().size()),
                 () -> assertEquals(80, dealSummary.deals().get(0).discountValue()),
                 () -> assertEquals(7, generalSummary.liveGiveawayCount()),
@@ -215,18 +219,8 @@ class SentinelContextSummaryServiceTests {
                 null);
     }
 
-    private static Giveaway giveaway(int id, String status) {
-        return new Giveaway(
-                id,
-                "steam",
-                "Steam",
-                "Giveaway " + id,
-                "Action",
-                id + "d",
-                id,
-                10,
-                status,
-                "new",
-                "$19.99");
+    private static LiveGiveaway giveaway(int id, String status) {
+        return new LiveGiveaway(id, "Giveaway " + id, "", "", "$19.99", null, null,
+                "Steam", "Steam", "Game", status, null, null, null, null, "gamerpower", "GamerPower");
     }
 }

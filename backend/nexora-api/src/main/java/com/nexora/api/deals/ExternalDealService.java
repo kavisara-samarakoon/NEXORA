@@ -112,6 +112,16 @@ public class ExternalDealService {
         }
     }
 
+    public record Snapshot(List<Deal> offers, Instant fetchedAt) {}
+
+    public Snapshot currentSnapshot() {
+        if (!properties.isEnabled() || !properties.getCache().isEnabled()) return new Snapshot(List.of(), null);
+        var page = cache.freshPage(ExternalDealsCacheKey.of(normalizePageSize(12), null, null));
+        var stores = cache.freshStores();
+        if (page == null || stores == null) return new Snapshot(List.of(), null);
+        return new Snapshot(cheapSharkDealMapper.toDeals(page.value(), stores, page.fetchedAt()), page.fetchedAt());
+    }
+
     public ExternalDealsCatalogResponse getLiveCatalog(
             String title,
             Integer pageSize,

@@ -61,6 +61,7 @@ export default function RegisterForm({ returnTo }: { returnTo: string }) {
 
   return (
     <form
+      method="post"
       className={`auth-form ${styles.form}`}
       aria-busy={isSubmitting}
       aria-describedby={errorDetails ? "register-form-error" : undefined}
@@ -97,7 +98,7 @@ export default function RegisterForm({ returnTo }: { returnTo: string }) {
             aria-describedby="register-username-hint"
             required
           />
-          <small className="ux-helper" id="register-username-hint">Use 3–50 characters, excluding spaces at the start or end.</small>
+          <small className="ux-helper" id="register-username-hint">3–50 characters after trimming spaces.</small>
         </div>
       </div>
 

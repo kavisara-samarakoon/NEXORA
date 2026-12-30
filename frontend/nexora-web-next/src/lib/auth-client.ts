@@ -2,6 +2,7 @@
 
 import {
   AuthRequestError,
+  changePassword,
   getCurrentUser,
   logoutSession,
   normalizeAuthError,
@@ -291,7 +292,14 @@ export function clearAuthToken(): void {
 async function refreshAccessToken(): Promise<string | null> {
   if (readCookieQuarantine()) throw new AuthSessionInvalidatedError();
   const versionAtStart = sessionVersion;
-  const response = await refreshSession();
+  // Concurrent tabs share a rotating cookie. Consume it once per lock holder.
+  const rotate = () => {
+    if (sessionVersion !== versionAtStart || readCookieQuarantine()) throw new AuthSessionInvalidatedError();
+    return refreshSession();
+  };
+  const response = typeof window !== "undefined" && window.navigator?.locks
+    ? await window.navigator.locks.request("nexora.auth.refresh", rotate)
+    : await rotate();
 
   // A marker written by another tab during the request also bars application
   // of this response. Recovery is separate so it cannot await its own refresh.
@@ -426,6 +434,11 @@ function queueAuthCookieTransition<T>(request: () => Promise<T>): Promise<T> {
   return (async () => {
     try {
       if (previous) await previous;
+      // A storage event in another tab must not clean up a login cookie while
+      // the tab that owns the credential transition is still accepting it.
+      if (typeof window !== "undefined" && window.navigator?.locks) {
+        return await window.navigator.locks.request("nexora.auth.transition", request);
+      }
       return await request();
     } finally {
       if (authCookieTransitionPromise === barrier) authCookieTransitionPromise = null;
@@ -499,6 +512,7 @@ export function commitAuthCredentialTransition(result: AuthCredentialTransition<
   // Clear only after the authoritative in-memory commit, before auth events or
   // navigation can initiate bootstrap. Storage failure rolls this commit back.
   applyAuthSession(result.value, false, clearCookieQuarantine);
+  broadcastBoundary();
 }
 
 export function withAuthCredentialTransition<T>(
@@ -577,6 +591,38 @@ export function withAuthCredentialTransition<T>(
   });
 }
 
+// Only invalidate memory in sibling tabs. Never broadcast credentials or user data.
+let boundaries: BroadcastChannel | undefined;
+if (typeof window !== "undefined" && typeof window.BroadcastChannel === "function") {
+  try {
+    boundaries = new window.BroadcastChannel("nexora.auth.boundary");
+    boundaries.onmessage = event => {
+      if (event.data !== "changed" || credentialRequestInFlight || logoutPromise) return;
+      if (currentAccessToken || refreshPromise) clearAuthToken();
+    };
+  } catch {
+    // Storage-restricted contexts still enforce server-side revocation.
+  }
+}
+
+function broadcastBoundary() {
+  try { boundaries?.postMessage("changed"); } catch { /* A closing tab may already be disconnected. */ }
+}
+
+export function changeAccountPassword(revision: number, current: string, next: string): Promise<void> {
+  return queueAuthCookieTransition(async () => {
+    assertAuthSessionRevision(revision);
+    const token = readAuthToken();
+    if (!token) throw new AuthSessionInvalidatedError();
+    await withAuthSessionRetry(token, active => changePassword(active, current, next),
+      error => normalizeAuthError(error).status === 401,
+      { sessionRevision: revision, isCurrent: () => readAuthSessionRevision() === revision });
+    assertAuthSessionRevision(revision);
+    clearAuthToken();
+    broadcastBoundary();
+  });
+}
+
 export function logout(): Promise<void> {
   if (logoutPromise) return logoutPromise;
 
@@ -588,12 +634,13 @@ export function logout(): Promise<void> {
   } catch (error) {
     quarantineFailure = error;
   }
+  const logoutToken = currentAccessToken;
   const logoutVersion = sessionVersion + 1;
   const pendingRefresh = refreshPromise;
   const operation = queueAuthCookieTransition(async () => {
     try {
       if (pendingRefresh) await pendingRefresh.catch(() => null);
-      await logoutSession();
+      await logoutSession(logoutToken);
       clearCookieQuarantine();
     } catch (error) {
       const failure = quarantineFailure ?? error;
@@ -608,6 +655,7 @@ export function logout(): Promise<void> {
   });
   // Publish the barrier before invalidation emits a synchronous auth event.
   logoutPromise = operation;
+  broadcastBoundary();
   void operation.catch(() => undefined);
   clearAuthToken();
   return operation;

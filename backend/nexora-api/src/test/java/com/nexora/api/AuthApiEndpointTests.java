@@ -280,6 +280,32 @@ class AuthApiEndpointTests {
     }
 
     @Test
+    void securityOverviewExcludesOtherUsersAndPrivateSessionData() throws Exception {
+        mockMvc.perform(get("/api/me/security")).andExpect(status().isUnauthorized());
+        Credentials owner = uniqueUser();
+        MvcResult registration = register(owner);
+        String token = objectMapper.readTree(registration.getResponse().getContentAsString())
+                .path("token").stringValue();
+        register(uniqueUser());
+        mockMvc.perform(authPost("/api/auth/refresh", csrfContext()).cookie(refreshCookie(registration)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/me/security").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$.username").value(owner.username()))
+                .andExpect(jsonPath("$.activeSessions").value(1))
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].type").value("REFRESH_SUCCESS"))
+                .andExpect(jsonPath("$.events[0].occurredAt").isString())
+                .andExpect(jsonPath("$.events[1].type").value("REGISTER_SUCCESS"))
+                .andExpect(jsonPath("$.events[0].userId").doesNotExist())
+                .andExpect(jsonPath("$.events[0].reasonCode").doesNotExist())
+                .andExpect(jsonPath("$.tokenHash").doesNotExist())
+                .andExpect(jsonPath("$.email").doesNotExist());
+    }
+
+    @Test
     void validRefreshCookieRotatesSessionAndReturnsFreshAuthResponse() throws Exception {
         Credentials user = uniqueUser();
         MvcResult registered = register(user);
@@ -432,6 +458,99 @@ class AuthApiEndpointTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"))
                 .andExpect(jsonPath("$.service").value("NEXORA API"));
+    }
+
+    private String bearer(MvcResult response) throws Exception {
+        return "Bearer " + objectMapper.readTree(response.getResponse().getContentAsString()).path("token").stringValue();
+    }
+
+    private MvcResult signInAgain(Credentials user) throws Exception {
+        return mockMvc.perform(authPost("/api/auth/login", csrfContext()).contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(user.email(), user.password())))
+                .andExpect(status().isOk()).andReturn();
+    }
+
+    @Test
+    void sessionRevocationIsPrivateAndFollowsTheRotatedSession() throws Exception {
+        Credentials owner = uniqueUser();
+        var first = register(owner);
+        var second = signInAgain(owner);
+        var other = register(uniqueUser());
+        var csrf = csrfContext();
+        var overview = mockMvc.perform(get("/api/me/security").header("Authorization", bearer(first)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.activeSessions").value(2))
+                .andExpect(jsonPath("$.sessions[0].current").value(true))
+                .andExpect(jsonPath("$.sessions[1].current").value(false))
+                .andExpect(jsonPath("$.sessions[1].tokenHash").doesNotExist())
+                .andExpect(jsonPath("$.sessions[1].userId").doesNotExist())
+                .andReturn();
+        var target = objectMapper.readTree(overview.getResponse().getContentAsString()).path("sessions").get(1);
+        String body = objectMapper.writeValueAsString(java.util.Map.of("sessionId", target.path("sessionId").stringValue()));
+        String path = "/api/auth/sessions/revoke";
+        expectTrustedCsrfFailure(postWithoutCsrfHeader(path, csrf).header("Authorization", bearer(first))
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+        mockMvc.perform(authPost(path, csrf).header("Authorization", bearer(other))
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNoContent());
+        var rotated = mockMvc.perform(authPost("/api/auth/refresh", csrf).cookie(refreshCookie(second)))
+                .andExpect(status().isOk()).andReturn();
+        mockMvc.perform(authPost(path, csrf).header("Authorization", bearer(first))
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNoContent());
+        for (var ended : List.of(second, rotated)) {
+            mockMvc.perform(get("/api/auth/me").header("Authorization", bearer(ended)))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(authPost("/api/auth/refresh", csrf).cookie(refreshCookie(rotated)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/me/security").header("Authorization", bearer(first)))
+                .andExpect(jsonPath("$.activeSessions").value(1))
+                .andExpect(jsonPath("$.events[0].type").value("SESSION_REVOKED"));
+    }
+
+    @Test
+    void passwordChangeRequiresProofAndRevokesEverySession() throws Exception {
+        Credentials owner = uniqueUser();
+        var first = register(owner);
+        var second = signInAgain(owner);
+        String path = "/api/auth/password";
+        String body = objectMapper.writeValueAsString(java.util.Map.of(
+                "currentPassword", owner.password(), "newPassword", "different-password"));
+        var csrf = csrfContext();
+        expectTrustedCsrfFailure(postWithoutCsrfHeader(path, csrf).header("Authorization", bearer(first))
+                .contentType(MediaType.APPLICATION_JSON).content(body));
+        mockMvc.perform(authPost(path, csrf).header("Authorization", bearer(first))
+                .contentType(MediaType.APPLICATION_JSON).content(body.replace(owner.password(), "wrong")))
+                .andExpect(status().isBadRequest());
+        var changed = mockMvc.perform(authPost(path, csrf).header("Authorization", bearer(first))
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNoContent()).andReturn();
+        assertClearedRefreshCookie(changed);
+        for (var ended : List.of(first, second)) {
+            mockMvc.perform(get("/api/auth/me").header("Authorization", bearer(ended)))
+                    .andExpect(status().isUnauthorized());
+            mockMvc.perform(authPost("/api/auth/refresh", csrf).cookie(refreshCookie(ended)))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(authPost("/api/auth/login", csrf).contentType(MediaType.APPLICATION_JSON)
+                .content(loginJson(owner.email(), owner.password()))).andExpect(status().isUnauthorized());
+        mockMvc.perform(authPost("/api/auth/login", csrf).contentType(MediaType.APPLICATION_JSON)
+                .content(loginJson(owner.email(), "different-password"))).andExpect(status().isOk());
+    }
+
+    @Test
+    void replayAndLogoutInvalidateAccessImmediately() throws Exception {
+        var csrf = csrfContext();
+        for (String operation : List.of("refresh", "logout")) {
+            var initial = register(uniqueUser());
+            var rotated = mockMvc.perform(authPost("/api/auth/refresh", csrf).cookie(refreshCookie(initial)))
+                    .andExpect(status().isOk()).andReturn();
+            mockMvc.perform(authPost("/api/auth/" + operation, csrf).cookie(refreshCookie(initial)))
+                    .andExpect(status().is(operation.equals("refresh") ? 401 : 204));
+            mockMvc.perform(get("/api/auth/me").header("Authorization", bearer(rotated)))
+                    .andExpect(status().isUnauthorized());
+            mockMvc.perform(authPost("/api/auth/refresh", csrf).cookie(refreshCookie(rotated)))
+                    .andExpect(status().isUnauthorized());
+        }
     }
 
     private MvcResult register(Credentials user) throws Exception {

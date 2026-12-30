@@ -9,5 +9,8 @@ public interface AuthSecurityEventRepository extends JpaRepository<AuthSecurityE
 
     List<AuthSecurityEvent> findAllByOrderByOccurredAtAscIdAsc();
 
+    List<AuthSecurityEvent> findTop12ByUserIdAndEventTypeInOrderByOccurredAtDescIdDesc(
+            long userId, List<AuthSecurityEventType> types);
+
     int deleteByOccurredAtBefore(LocalDateTime cutoff);
 }
